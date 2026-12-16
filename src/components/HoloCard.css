@@ -1,0 +1,314 @@
+/* 全息卡面，视觉语言取自 prism-holo-pack：卡面全息遮罩 + 金属框 + 哑光铭牌 + 3D 视差倾斜 + 3D 正反翻转 */
+.hc-wrap { perspective: 1100px; cursor: pointer; outline: none; }
+.hc-wrap:focus-visible .hc-card { box-shadow: 0 0 0 2px var(--aura), 0 24px 60px -20px rgba(0,0,0,.8); }
+
+.hc-card {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 5 / 7;
+  border-radius: 14px;
+  transform-style: preserve-3d;
+  transition: transform .55s cubic-bezier(.22,1,.36,1), box-shadow .3s;
+  box-shadow: 0 18px 40px -18px rgba(0,0,0,.75);
+  will-change: transform;
+}
+.hc-card.is-tilting {
+  transition: transform .14s cubic-bezier(.22,1,.36,1), box-shadow .3s;
+}
+.hc-card::before {
+  content:''; position:absolute; inset:-3px; border-radius:17px;
+  background: var(--frame); z-index:-1;
+  box-shadow: 0 0 24px -6px var(--aura);
+}
+
+.hc-face {
+  position:absolute; inset:0; border-radius:12px; overflow:hidden;
+  background: var(--plaque);
+  display:flex; flex-direction:column;
+  border: 1px solid rgba(255,255,255,.25);
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.hc-face--front {
+  transform: rotateY(0deg);
+}
+
+.hc-face--back {
+  transform: rotateY(180deg);
+  padding: 9px;
+  color: var(--ink);
+  justify-content: space-between;
+}
+
+.hc-flip-btn {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #fff;
+  background: rgba(8, 9, 9, 0.56);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  backdrop-filter: blur(8px);
+  cursor: pointer;
+  transition: transform .15s, background .2s;
+}
+.hc-flip-btn:hover {
+  background: rgba(8, 9, 9, 0.8);
+  transform: scale(1.04);
+}
+.hc-flip-btn--back {
+  position: static;
+  background: rgba(124, 92, 255, 0.16);
+  color: var(--ink);
+  border-color: rgba(124, 92, 255, 0.25);
+  padding: 3px 7px;
+}
+.hc-flip-btn--back:hover {
+  background: rgba(124, 92, 255, 0.28);
+}
+
+.hc-back-inner {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  border-radius: 9px;
+  padding: 9px;
+  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(124, 92, 255, 0.22);
+  gap: 7px;
+  overflow: hidden;
+}
+
+/* 卡背头部：缩略头像 + 名称 + 称呼徽章 + 翻回 */
+.hc-back-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(124, 92, 255, 0.18);
+}
+.hc-back-id {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.hc-mini-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--win);
+  overflow: hidden;
+  flex-shrink: 0;
+  border: 1px solid rgba(255,255,255,0.3);
+}
+.hc-mini-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.hc-mini-avatar--cover img {
+  object-fit: cover;
+}
+.hc-back-title {
+  font-size: 13px;
+  font-weight: 900;
+  line-height: 1.1;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.hc-call-pill {
+  font-size: 9px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: rgba(124, 92, 255, 0.2);
+  color: var(--ink);
+  white-space: nowrap;
+}
+.hc-back-sub {
+  font-size: 9px;
+  opacity: 0.7;
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 双格可视化反差徽章 */
+.hc-contrast-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+}
+.hc-contrast-box {
+  border-radius: 7px;
+  padding: 5px 6px;
+  background: rgba(124, 92, 255, 0.1);
+  border: 1px solid rgba(124, 92, 255, 0.16);
+}
+.hc-contrast-box--hot {
+  background: rgba(255, 117, 168, 0.14);
+  border-color: rgba(255, 117, 168, 0.24);
+}
+.hc-contrast-k {
+  font-size: 8.5px;
+  font-weight: 800;
+  opacity: 0.72;
+}
+.hc-contrast-v {
+  font-size: 10px;
+  font-weight: 800;
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 三维性格进度条 */
+.hc-meters {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 7px;
+  border-radius: 8px;
+  background: rgba(124, 92, 255, 0.08);
+  border: 1px solid rgba(124, 92, 255, 0.14);
+}
+.hc-meter-row {
+  display: grid;
+  grid-template-columns: 34px 1fr 24px;
+  align-items: center;
+  gap: 5px;
+  font-size: 9px;
+  font-weight: 700;
+}
+.hc-meter-track {
+  height: 5px;
+  border-radius: 99px;
+  background: rgba(124, 92, 255, 0.18);
+  overflow: hidden;
+}
+.hc-meter-fill {
+  height: 100%;
+  border-radius: 99px;
+  background: linear-gradient(90deg, #8b6eff, var(--aura));
+}
+
+/* 标签 + 一句台词气泡 */
+.hc-tags-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.hc-tag-pill {
+  font-size: 9px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 99px;
+  background: rgba(124, 92, 255, 0.14);
+}
+.hc-tag-pill--warn {
+  background: rgba(244, 63, 94, 0.15);
+  border: 1px solid rgba(244, 63, 94, 0.22);
+}
+
+.hc-back-quote {
+  font-size: 10px;
+  line-height: 1.38;
+  font-weight: 600;
+  padding: 5px 7px;
+  border-left: 2px solid var(--aura);
+  background: rgba(124, 92, 255, 0.08);
+  border-radius: 0 6px 6px 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  margin-top: auto;
+}
+
+.hc-back-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 5px;
+  border-top: 1px solid rgba(124, 92, 255, 0.18);
+  font-size: 9.5px;
+  font-weight: 700;
+}
+
+.hc-back-go {
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  background: #6a4bd0;
+  color: #fff;
+  border: none;
+  cursor: pointer;
+}
+.hc-back-go:hover { opacity: 0.9; }
+
+.hc-art {
+  position:relative; flex:1; margin:6px 6px 0; border-radius:8px; overflow:hidden;
+  background: var(--win);
+}
+.hc-art img {
+  position:absolute; inset:0; width:100%; height:100%; object-fit:contain;
+  filter: drop-shadow(0 8px 12px rgba(0,0,0,.4));
+  transform: translateZ(18px);
+  pointer-events:none;
+}
+.hc-art--cover img {
+  object-fit: cover;
+  filter: none;
+  transform: none;
+}
+
+/* 全息虹彩层：随倾角移动 */
+.hc-holo {
+  position:absolute; inset:0; pointer-events:none; mix-blend-mode:color-dodge;
+  background: repeating-linear-gradient(115deg,
+    rgba(255,117,168,.35) 0%, rgba(255,209,102,.3) 5%, rgba(158,255,135,.3) 10%,
+    rgba(102,227,255,.32) 15%, rgba(156,138,255,.35) 20%, rgba(255,117,168,.35) 25%);
+  background-size: 260% 260%;
+  opacity:.55;
+}
+.hc-glare {
+  position:absolute; inset:0; pointer-events:none; mix-blend-mode:screen;
+  background: radial-gradient(60% 50% at var(--gx,50%) var(--gy,30%), rgba(255,255,255,.55), transparent 70%);
+}
+
+.hc-plaque {
+  position:relative; z-index:2; margin:5px 6px 6px; padding:8px 10px;
+  border-radius:8px; background: var(--plaque); color: var(--ink);
+  border:1px solid rgba(0,0,0,.08);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.5);
+}
+.hc-head { display:flex; align-items:baseline; justify-content:space-between; gap:6px; }
+.hc-head b { font-size:15px; font-weight:900; letter-spacing:.02em; }
+.hc-head span {
+  font-size:9px; padding:2px 7px; border-radius:99px; white-space:nowrap;
+  background:rgba(124,92,255,.16); color:#6a4bd0;
+}
+.hc-trait { font-size:10px; opacity:.7; margin:3px 0 6px; }
+.hc-foot {
+  display:flex; justify-content:space-between; font-size:9px; font-weight:700;
+  letter-spacing:.04em; opacity:.85; border-top:1px solid rgba(0,0,0,.1); padding-top:5px;
+}
+
+@media (max-width: 640px) {
+  .hc-head b { font-size:13px; }
+}

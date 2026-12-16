@@ -1,0 +1,1675 @@
+import React from 'react'
+import { Link } from 'react-router-dom'
+import { AppShell, PageHead, SectionTitle } from '../components'
+import { CHARACTERS, getLiveMcpInfo } from '../data'
+import {
+  getPublishedPersonas,
+  deletePublishedPersona,
+  deletePersonaViaApi,
+  syncPersonasFromApi,
+  PERSONAS_UPDATED_EVENT,
+} from '../utils/customPersonas'
+import {
+  BONDS_UPDATED_EVENT,
+  getAllUserBonds,
+  getUserBond,
+  getEffectiveBondSchema,
+  deriveBondChemistry,
+  syncAllBondsFromApi,
+} from '../utils/userBonds'
+import {
+  AGENT_ACCESS_EVENT,
+  copyPlainText,
+  isAgentConnected,
+  setAgentConnected,
+  syncAgentStatusFromApi,
+} from '../utils/shortCode'
+import { getPrivateMemoryCharacters, PRIVATE_MEMORIES_EVENT } from '../utils/privateMemories'
+import {
+  ACHIEVEMENTS_UPDATED_EVENT,
+  getAllMergedAchievements,
+  syncAchievementsFromApi,
+} from '../utils/userAchievements'
+import {
+  apiRequest,
+  clearSessionToken,
+  getCurrentUser,
+  isBackendOnline,
+  LIVE_MCP_UPDATED_EVENT,
+  setSessionToken,
+  writeLiveMcpInfo,
+} from '../utils/apiClient'
+import SharePosterModal from '../components/SharePosterModal'
+import AppIcon from '../icons/AppIcon'
+export { default as Workshop } from './WorkshopPage'
+
+/* ---------------- 拆卡仪式（集成 prism-holo-pack 子应用）---------------- */
+export function HoloPack() {
+  return (
+    <div className="fixed inset-0 z-50 bg-ink">
+      <iframe
+        src="/holo-pack/index.html"
+        title="管我一下 · 典藏全息拆包"
+        className="w-full h-full border-0"
+        allow="autoplay; fullscreen"
+      />
+      <Link to="/app" className="fixed top-4 left-4 z-[60] px-4 py-2 rounded-full bg-white/15 border border-white/20 text-sm text-white/90 hover:text-white backdrop-blur">
+        ← 返回发现
+      </Link>
+    </div>
+  )
+}
+
+/* ---------------- 我的 ---------------- */
+
+/** 投稿审核状态徽标：待审核 / 已上架 / 已驳回 / 已下架 */
+function AuditBadge({ status, reason }) {
+  if (!status || status === 'approved') {
+    return (
+      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200/70 shrink-0">
+        已上架
+      </span>
+    )
+  }
+  if (status === 'pending_review') {
+    return (
+      <span
+        className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200/70 shrink-0"
+        title={reason || '等待运营审核'}
+      >
+        待审核
+      </span>
+    )
+  }
+  if (status === 'rejected') {
+    return (
+      <span
+        className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-600 border border-rose-200/70 shrink-0"
+        title={reason || '审核未通过'}
+      >
+        已驳回
+      </span>
+    )
+  }
+  return (
+    <span
+      className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-surface text-obsidian/55 border border-black/[0.08] shrink-0"
+      title={reason || '已下架'}
+    >
+      已下架
+    </span>
+  )
+}
+
+export function Mine() {
+  const [showToken, setShowToken] = React.useState(false)
+  const [copiedField, setCopiedField] = React.useState('')
+  const [myPersonas, setMyPersonas] = React.useState(() => getPublishedPersonas())
+  const [bondRevision, setBondRevision] = React.useState(0)
+  const [achievementRevision, setAchievementRevision] = React.useState(0)
+  const [memoryRevision, setMemoryRevision] = React.useState(0)
+  const [agentConnected, setAgentConnectedState] = React.useState(() => isAgentConnected())
+  const [showAllClues, setShowAllClues] = React.useState(false)
+  const [posterState, setPosterState] = React.useState(null)
+  const [liveMcp, setLiveMcp] = React.useState(() => getLiveMcpInfo())
+  const [currentUser, setCurrentUser] = React.useState(() => getCurrentUser())
+  const [online, setOnline] = React.useState(() => isBackendOnline())
+
+  // 登录 / 注册 / 找回密码抽屉
+  const [showAuthDrawer, setShowAuthDrawer] = React.useState(false)
+  const [authMode, setAuthMode] = React.useState('login')
+  const [authEmail, setAuthEmail] = React.useState('')
+  const [authCode, setAuthCode] = React.useState('')
+  const [authPassword, setAuthPassword] = React.useState('')
+  const [authNickname, setAuthNickname] = React.useState('')
+  const [authHint, setAuthHint] = React.useState('')
+  const [authError, setAuthError] = React.useState('')
+  const [authBusy, setAuthBusy] = React.useState(false)
+
+  // 社媒署名表单
+  const [socialLinks, setSocialLinks] = React.useState({ xiaohongshu: '', douyin: '', weibo: '' })
+  const [socialSaving, setSocialSaving] = React.useState(false)
+  const [socialHint, setSocialHint] = React.useState('')
+
+  // Token 轮换
+  const [rotateResult, setRotateResult] = React.useState(null)
+  const [rotateBusy, setRotateBusy] = React.useState(false)
+
+  React.useEffect(() => {
+    const sync = () => setMyPersonas(getPublishedPersonas())
+    const syncBonds = () => setBondRevision(v => v + 1)
+    const syncAchievements = () => setAchievementRevision(v => v + 1)
+    const syncMemories = () => setMemoryRevision(v => v + 1)
+    const syncAgent = () => {
+      setAgentConnectedState(isAgentConnected())
+      setLiveMcp(getLiveMcpInfo())
+    }
+    window.addEventListener(PERSONAS_UPDATED_EVENT, sync)
+    window.addEventListener(BONDS_UPDATED_EVENT, syncBonds)
+    window.addEventListener(ACHIEVEMENTS_UPDATED_EVENT, syncAchievements)
+    window.addEventListener(PRIVATE_MEMORIES_EVENT, syncMemories)
+    window.addEventListener(AGENT_ACCESS_EVENT, syncAgent)
+    window.addEventListener(LIVE_MCP_UPDATED_EVENT, syncAgent)
+    window.addEventListener('storage', sync)
+    window.addEventListener('storage', syncBonds)
+    window.addEventListener('storage', syncAchievements)
+    window.addEventListener('storage', syncMemories)
+    window.addEventListener('storage', syncAgent)
+    return () => {
+      window.removeEventListener(PERSONAS_UPDATED_EVENT, sync)
+      window.removeEventListener(BONDS_UPDATED_EVENT, syncBonds)
+      window.removeEventListener(ACHIEVEMENTS_UPDATED_EVENT, syncAchievements)
+      window.removeEventListener(PRIVATE_MEMORIES_EVENT, syncMemories)
+      window.removeEventListener(AGENT_ACCESS_EVENT, syncAgent)
+      window.removeEventListener(LIVE_MCP_UPDATED_EVENT, syncAgent)
+      window.removeEventListener('storage', sync)
+      window.removeEventListener('storage', syncBonds)
+      window.removeEventListener('storage', syncAchievements)
+      window.removeEventListener('storage', syncMemories)
+      window.removeEventListener('storage', syncAgent)
+    }
+  }, [])
+
+  // 挂载时拉取服务端数据
+  React.useEffect(() => {
+    let cancelled = false
+    const safe = p =>
+      Promise.resolve(p)
+        .then(() => {
+          if (cancelled) return
+          setMyPersonas(getPublishedPersonas())
+          setBondRevision(v => v + 1)
+          setAchievementRevision(v => v + 1)
+          setCurrentUser(getCurrentUser())
+          setLiveMcp(getLiveMcpInfo())
+          setOnline(isBackendOnline())
+        })
+        .catch(() => {})
+
+    safe(apiRequest('/api/me').catch(() => null))
+    safe(apiRequest('/api/me/mcp').then(res => {
+      if (res?.httpEndpoint) {
+        writeLiveMcpInfo({
+          endpoint: res.endpoint,
+          sseEndpoint: res.sseEndpoint,
+          httpEndpoint: res.httpEndpoint,
+          tokenMasked: res.tokenMasked,
+          tokenFull: res.tokenFullPreview || '',
+        })
+      }
+      return res
+    }).catch(() => null))
+    safe(syncPersonasFromApi())
+    safe(syncAllBondsFromApi())
+    safe(syncAchievementsFromApi())
+    safe(syncAgentStatusFromApi())
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const evolvedBonds = React.useMemo(() => {
+    const store = getAllUserBonds()
+    const pool = [...myPersonas, ...CHARACTERS]
+    return Object.entries(store)
+      .filter(([, rec]) => (rec?.turnCount || 0) > 0)
+      .map(([personaId]) => {
+        const char = pool.find(item => item.id === personaId)
+        if (!char) return null
+        const bond = getUserBond(char)
+        const schema = getEffectiveBondSchema(char)
+        const activeValues =
+          char.groupCast?.length > 0 && bond?.memberMetrics?.[char.groupCast[0].name]
+            ? bond.memberMetrics[char.groupCast[0].name]
+            : bond?.metrics || {}
+        const chemistry = deriveBondChemistry(activeValues, char.scale)
+        return { char, bond, schema, activeValues, chemistry }
+      })
+      .filter(Boolean)
+      .sort((a, b) => String(b.bond?.updatedAt || '').localeCompare(String(a.bond?.updatedAt || '')))
+  }, [myPersonas, bondRevision])
+
+  const allAchievements = React.useMemo(
+    () => getAllMergedAchievements(myPersonas),
+    [myPersonas, achievementRevision]
+  )
+  const unlockedAchs = allAchievements.filter(a => a.unlocked)
+  const lockedAchs = allAchievements.filter(a => !a.unlocked)
+
+  /** 最近聊过：优先按真实 evolvedBonds / 同步后的 user_bonds 排序 */
+  const recentChats = React.useMemo(() => {
+    const store = getAllUserBonds()
+    const pool = [...myPersonas, ...CHARACTERS]
+    return Object.entries(store)
+      .map(([personaId, record]) => {
+        const char = pool.find(item => item.id === personaId)
+        if (!char) return null
+        return { char, bond: record }
+      })
+      .filter(Boolean)
+      .filter(item => (item.bond?.turnCount || 0) > 0 || (item.bond?.eventLogs || []).length > 0)
+      .sort((a, b) => String(b.bond?.updatedAt || '').localeCompare(String(a.bond?.updatedAt || '')))
+      .slice(0, 4)
+  }, [myPersonas, bondRevision])
+
+  const privateMemoryChars = React.useMemo(
+    () => getPrivateMemoryCharacters([...myPersonas, ...CHARACTERS]),
+    [myPersonas, bondRevision, memoryRevision]
+  )
+
+  const firstUnlockedByChar = React.useMemo(() => {
+    const map = {}
+    unlockedAchs.forEach(a => {
+      if (a.charId && !map[a.charId]) map[a.charId] = a
+    })
+    return map
+  }, [unlockedAchs])
+
+  const openBondPoster = ({ char, bond, schema, achievement }) => {
+    const memberName = char.groupCast?.[0]?.name || ''
+    setPosterState({
+      initialTemplate: 'bond',
+      character: char,
+      bond,
+      schema,
+      activeMemberName: memberName,
+      achievement: achievement || firstUnlockedByChar[char.id] || null,
+    })
+  }
+
+  const copyVal = async (key, text) => {
+    let ok = false
+    try {
+      ok = await copyPlainText(text)
+    } catch {
+      ok = false
+    }
+    if (ok) {
+      setCopiedField(key)
+      setTimeout(() => setCopiedField(''), 1800)
+    }
+  }
+
+  /* ---------------- 登录 / 注册 / 找回密码 ---------------- */
+
+  const resetAuthState = () => {
+    setAuthHint('')
+    setAuthError('')
+    setAuthCode('')
+    setAuthPassword('')
+  }
+
+  const switchAuthMode = mode => {
+    setAuthMode(mode)
+    resetAuthState()
+  }
+
+  const requestEmailCode = async () => {
+    setAuthHint('')
+    setAuthError('')
+    if (!authEmail.trim()) {
+      setAuthError('请先填写邮箱')
+      return
+    }
+    setAuthBusy(true)
+    try {
+      const purpose = authMode === 'register' ? 'register' : authMode === 'reset_password' ? 'reset_password' : 'login'
+      const res = await apiRequest('/api/auth/email-code', {
+        method: 'POST',
+        body: { email: authEmail.trim(), purpose },
+      })
+      if (res?.devCode) {
+        setAuthCode(String(res.devCode))
+        setAuthHint(`联调模式：验证码已直接回显（devCode: ${res.devCode}），可直接填入继续。`)
+      } else {
+        setAuthHint('验证码已发送到邮箱，请查收后填写。')
+      }
+    } catch (err) {
+      setAuthError(err?.message || '验证码发送失败，请稍后重试')
+    } finally {
+      setAuthBusy(false)
+    }
+  }
+
+  const submitAuth = async () => {
+    setAuthHint('')
+    setAuthError('')
+    setAuthBusy(true)
+    try {
+      if (authMode === 'register') {
+        const res = await apiRequest('/api/auth/register', {
+          method: 'POST',
+          body: {
+            email: authEmail.trim(),
+            code: authCode.trim(),
+            password: authPassword,
+            nickname: authNickname.trim() || undefined,
+          },
+        })
+        if (res?.sessionToken) setSessionToken(res.sessionToken)
+        setCurrentUser(res?.user || null)
+        setAuthHint('注册成功，已自动登录。')
+        setShowAuthDrawer(false)
+      } else if (authMode === 'login') {
+        const res = await apiRequest('/api/auth/login', {
+          method: 'POST',
+          body: { email: authEmail.trim(), password: authPassword },
+        })
+        if (res?.sessionToken) setSessionToken(res.sessionToken)
+        setCurrentUser(res?.user || null)
+        setAuthHint('登录成功。')
+        setShowAuthDrawer(false)
+      } else {
+        await apiRequest('/api/auth/reset-password', {
+          method: 'POST',
+          body: { email: authEmail.trim(), code: authCode.trim(), newPassword: authPassword },
+        })
+        setAuthHint('密码已重置，请用新密码登录。')
+        setAuthMode('login')
+      }
+      resetAuthState()
+    } catch (err) {
+      setAuthError(err?.message || '操作失败，请稍后重试')
+    } finally {
+      setAuthBusy(false)
+    }
+  }
+
+  const handleLogout = async () => {
+    try {
+      await apiRequest('/api/auth/logout', { method: 'POST', body: {} })
+    } catch {
+      // 离线时也清理本地令牌
+    }
+    clearSessionToken()
+    setCurrentUser(null)
+    setLiveMcp(getLiveMcpInfo())
+  }
+
+  /* ---------------- MCP 凭证 ---------------- */
+
+  const handleRotateToken = async () => {
+    setRotateBusy(true)
+    setRotateResult(null)
+    try {
+      const res = await apiRequest('/api/me/mcp/rotate', { method: 'POST', body: {} })
+      setRotateResult({
+        tokenPlaintext: res?.tokenPlaintext || '',
+        tokenMasked: res?.tokenMasked || '',
+        httpEndpoint: res?.httpEndpoint || '',
+      })
+      setLiveMcp(getLiveMcpInfo())
+      syncAgentStatusFromApi()
+    } catch (err) {
+      setRotateResult({ error: err?.message || '轮换失败，请稍后重试' })
+    } finally {
+      setRotateBusy(false)
+    }
+  }
+
+  /* ---------------- 社媒署名 ---------------- */
+
+  const handleSaveSocialLinks = async () => {
+    setSocialSaving(true)
+    setSocialHint('')
+    try {
+      const res = await apiRequest('/api/me/profile', {
+        method: 'PATCH',
+        body: {
+          socialLinks: {
+            xiaohongshu: socialLinks.xiaohongshu?.trim() || '',
+            douyin: socialLinks.douyin?.trim() || '',
+            weibo: socialLinks.weibo?.trim() || '',
+          },
+        },
+      })
+      const saved = res?.user?.socialLinks
+      if (saved) setSocialLinks(saved)
+      setSocialHint('已保存。社媒署名仅作中性展示，不支持外链与主动导流。')
+    } catch (err) {
+      if (err?.status === 422) {
+        const reasons = Array.isArray(err?.details) ? err.details.join('；') : err?.message
+        setSocialHint(`保存被拒：${reasons}`)
+      } else {
+        setSocialHint(`保存失败：${err?.message || '请稍后重试'}`)
+      }
+    } finally {
+      setSocialSaving(false)
+    }
+  }
+
+  const handleDeletePersona = async id => {
+    try {
+      await deletePersonaViaApi(id)
+      setMyPersonas(getPublishedPersonas())
+    } catch (err) {
+      console.warn('[guanwo] 删除人设失败：', err?.message || err)
+    }
+  }
+
+  return (
+    <AppShell>
+      <PageHead title="我的他" subtitle="成就徽章墙 · MCP 连接器 · 私人记忆本" />
+
+      {/* 轻量账号条 */}
+      <div
+        data-testid="mine-account-bar"
+        className="bg-white rounded-3xl border border-black/[0.06] p-4 mb-5 flex flex-wrap items-center justify-between gap-3"
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <div
+            className="w-10 h-10 rounded-xl grid place-items-center text-white font-black shrink-0"
+            style={{ background: '#6a4bd0' }}
+          >
+            {(currentUser?.nickname || '旅').slice(0, 1)}
+          </div>
+          <div className="min-w-0">
+            <div className="text-sm font-bold text-obsidian truncate">
+              {currentUser?.nickname || '演示用户（未登录）'}
+              {currentUser?.isDemo && (
+                <span className="ml-2 px-2 py-0.5 rounded-full text-[10px] font-bold bg-lavender text-plum">
+                  演示态
+                </span>
+              )}
+              {currentUser?.role === 'admin' && (
+                <span className="ml-2 px-2 py-0.5 rounded-full text-[10px] font-bold bg-obsidian text-white">
+                  管理员
+                </span>
+              )}
+            </div>
+            <div className="text-[11px] text-obsidian/50 truncate">
+              {currentUser?.email || '未登录 · 数据保存在本机（零门槛演示态）'}
+            </div>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            className={`px-2.5 py-1 rounded-full text-[10px] font-bold ${
+              online ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/70' : 'bg-amber-50 text-amber-700 border border-amber-200/70'
+            }`}
+          >
+            {online ? '后端已连接' : '离线演示态'}
+          </span>
+          {currentUser && !currentUser.isDemo ? (
+            <button type="button" onClick={handleLogout} className="chip !py-1.5 !text-[11px]">
+              退出登录
+            </button>
+          ) : (
+            <button
+              type="button"
+              data-testid="open-auth-drawer"
+              onClick={() => {
+                setShowAuthDrawer(true)
+                setAuthMode('login')
+                resetAuthState()
+              }}
+              className="px-3.5 py-1.5 rounded-full text-[11px] font-bold text-white"
+              style={{ background: '#080909' }}
+            >
+              登录 / 注册
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="bg-white rounded-2xl border border-black/[0.06] p-4 mb-5 text-xs text-obsidian/60 flex items-start gap-2.5">
+        <AppIcon name="lock" size={15} className="text-plum mt-0.5 shrink-0" />
+        仅当你授权外部客户端接入专属 MCP / Skill 时同步记忆与成就；私人记忆仅本人可见，绝不进入公开广场。
+      </div>
+
+      <div className="grid md:grid-cols-3 gap-4 mb-8">
+        {[
+          ['已解锁心动成就', `${unlockedAchs.length} 枚`, `共 ${allAchievements.length} 枚图鉴`],
+          ['专属角色羁绊档案', `${evolvedBonds.length} 个`, '外部 MCP 静默读写中'],
+          ['我创作 / 发布的人设', `${myPersonas.length} 个`, '已同步至共创广场瀑布流'],
+        ].map(([t, n, sub]) => (
+          <div key={t} className="bg-white rounded-3xl p-6 border border-black/[0.06]">
+            <div className="text-sm text-obsidian/50">{t}</div>
+            <div className="text-3xl font-black text-plum mt-2 font-display">{n}</div>
+            <div className="text-xs text-obsidian/45 mt-1">{sub}</div>
+          </div>
+        ))}
+      </div>
+
+      {/* 专属角色羁绊档案 · 外部 MCP 静默演化 */}
+      <div className="bg-white rounded-3xl border border-black/[0.06] p-6 mb-8">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+          <div className="inline-flex items-center gap-2 text-lg font-bold text-obsidian">
+            <AppIcon name="target" size={18} className="text-plum" />
+            专属角色羁绊档案 · User × Persona
+          </div>
+          <span className="px-3 py-1 rounded-full text-[11px] font-semibold bg-lavender text-plum inline-flex items-center gap-1">
+            <AppIcon name="lock" size={11} />
+            仅外部 MCP 静默调整 · 不可手动修改
+          </span>
+        </div>
+
+        {evolvedBonds.length > 0 ? (
+          <div className="grid md:grid-cols-2 gap-3.5">
+            {evolvedBonds.map(({ char, bond, schema, activeValues, chemistry }) => (
+              <div key={char.id} className="rounded-2xl p-4 bg-surface border border-black/[0.05] flex flex-col justify-between gap-3">
+                <Link to={`/app/mine/bond/${char.id}`} className="block group">
+                  <div className="flex items-center gap-3">
+                    <div
+                      className="w-12 h-12 rounded-xl overflow-hidden shrink-0 grid place-items-center text-white font-black"
+                      style={{ background: char.grad }}
+                    >
+                      {char.coverImage ? (
+                        <img
+                          src={char.coverImage}
+                          alt={char.name}
+                          className={char.isCustomCover ? 'w-full h-full object-cover' : 'w-full h-full object-contain p-1'}
+                        />
+                      ) : (
+                        char.name.slice(0, 1)
+                      )}
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-sm text-obsidian truncate">
+                          {char.name} · {chemistry.title}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-white text-plum border border-plum/15 shrink-0">
+                          {bond.turnCount} 轮
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-obsidian/55 truncate mt-0.5">
+                        当前情绪：{bond.moodTag}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="mt-3 flex flex-wrap gap-1.5">
+                    {schema.map(m => (
+                      <span
+                        key={m.key}
+                        className="px-2 py-0.5 rounded-full text-[11px] font-bold"
+                        style={{ background: m.badgeBg || '#ece8fa', color: m.badgeText || '#5747a8' }}
+                      >
+                        {m.label} {activeValues?.[m.key] ?? m.initialValue ?? 50}
+                      </span>
+                    ))}
+                  </div>
+                </Link>
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <Link
+                    to={`/app/mine/bond/${char.id}`}
+                    className="px-3 py-1 rounded-full bg-obsidian text-white text-[11px] font-bold hover:opacity-90"
+                  >
+                    查看专属档案
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => openBondPoster({ char, bond, schema })}
+                    className="px-3 py-1 rounded-full bg-white text-plum border border-plum/20 text-[11px] font-bold hover:border-plum/45 inline-flex items-center gap-1"
+                  >
+                    <AppIcon name="picture" size={12} /> 生成海报
+                  </button>
+                  <Link
+                    to={`/app/chat/${char.id}`}
+                    className="px-3 py-1 rounded-full bg-lavender text-plum text-[11px] font-bold hover:opacity-85"
+                  >
+                    继续试聊
+                  </Link>
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="rounded-2xl p-4 bg-surface text-xs text-obsidian/60 leading-relaxed flex flex-wrap items-center justify-between gap-3">
+            <span>
+              还没有已演化的专属角色档案。打开任意角色详情页进入「试聊」或绑定外部 MCP 客户端对话后，系统会根据角色启用的属性维度在这里沉淀你的专属关系数值。
+            </span>
+            <Link to="/app" className="px-3 py-1.5 rounded-full bg-obsidian text-white text-[11px] font-bold shrink-0">
+              去发现广场挑角色 →
+            </Link>
+          </div>
+        )}
+      </div>
+
+      {myPersonas.length > 0 && (
+        <div className="bg-white rounded-3xl border border-black/[0.06] p-6 mb-8">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+            <div className="inline-flex items-center gap-2 text-lg font-bold text-obsidian">
+              <AppIcon name="picture" size={18} className="text-plum" />
+              我创作 / 发布的角色作品（{myPersonas.length}）
+            </div>
+            <Link to="/app/workshop" className="chip !py-1.5">
+              <AppIcon name="add" size={12} /> 继续捏新角色
+            </Link>
+          </div>
+          <div className="grid sm:grid-cols-2 gap-3">
+            {myPersonas.map(p => (
+              <div key={p.id} className="rounded-2xl p-4 bg-surface border border-black/[0.05] flex items-center gap-3.5">
+                <div
+                  className="w-14 h-14 rounded-xl overflow-hidden shrink-0 grid place-items-center text-white font-black"
+                  style={{ background: p.grad }}
+                >
+                  {p.coverImage ? (
+                    <img
+                      src={p.coverImage}
+                      alt={p.name}
+                      className={p.isCustomCover ? 'w-full h-full object-cover' : 'w-full h-full object-contain p-1'}
+                    />
+                  ) : (
+                    p.name.slice(0, 1)
+                  )}
+                </div>
+                <div className="flex-1 min-w-0">
+                  <div className="font-bold text-sm text-obsidian truncate flex items-center gap-2">
+                    <span className="truncate">
+                      {p.name} · {p.typeLabel}
+                    </span>
+                    <AuditBadge status={p.auditStatus} reason={p.auditReason} />
+                  </div>
+                  <div className="text-[11px] text-obsidian/55 truncate mt-0.5">{p.identity}</div>
+                  {p.auditStatus === 'rejected' && p.auditReason && (
+                    <div className="text-[11px] text-rose-600 mt-1">驳回原因：{p.auditReason}</div>
+                  )}
+                  <div className="flex items-center gap-2 mt-2">
+                    <Link
+                      to={`/app/char/${p.id}`}
+                      className="px-2.5 py-1 rounded-full bg-obsidian text-white text-[11px] font-bold hover:opacity-90"
+                    >
+                      打开详情与开本
+                    </Link>
+                    <Link
+                      to={`/app/chat/${p.id}`}
+                      className="px-2.5 py-1 rounded-full bg-lavender text-plum text-[11px] font-bold hover:opacity-85"
+                    >
+                      试聊
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={() => handleDeletePersona(p.id)}
+                      className="ml-auto text-[11px] text-rose-500 hover:text-rose-600 font-semibold inline-flex items-center gap-0.5"
+                      title="下架删除"
+                    >
+                      <AppIcon name="delete" size={12} /> 删除
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* 成就徽章墙 · 心动定格馆 */}
+      <div className="bg-white rounded-3xl border border-black/[0.06] p-6 mb-8">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+          <div className="inline-flex items-center gap-2 text-lg font-bold text-obsidian">
+            <AppIcon name="koubei" size={18} className="text-plum" />
+            成就徽章墙 · 心动定格馆
+          </div>
+          <span className="px-3 py-1 rounded-full text-[11px] font-semibold bg-lavender text-plum inline-flex items-center gap-1">
+            <AppIcon name="lock" size={11} /> 仅外部 Agent 自主解锁，不可手动点亮
+          </span>
+        </div>
+
+        {unlockedAchs.length === 0 ? (
+          <div className="rounded-2xl bg-surface p-4 text-xs text-obsidian/60 leading-relaxed">
+            还没有已定格的心动成就。去和角色试聊，或在外部 Agent 接入后由它在真实对话中自主调用 <span className="font-mono">unlock_achievement</span> 定格属于你们的瞬间。
+          </div>
+        ) : (
+          <div className="grid md:grid-cols-2 gap-4">
+            {unlockedAchs.map(a => (
+              <div
+                key={a.id}
+                className="rounded-2xl p-4 bg-surface border border-plum/15 hover:border-plum/40 transition flex flex-col justify-between gap-3"
+              >
+                <Link to={`/app/mine/achievement/${a.id}`} className="block group">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div
+                        className="avatar w-9 h-9 text-xs font-black text-white rounded-xl shrink-0"
+                        style={{ background: a.charGrad }}
+                      >
+                        <span className="relative z-10">{a.charName.slice(0, 1)}</span>
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold text-obsidian truncate group-hover:text-plum transition-colors">
+                          {a.title}
+                        </div>
+                        <div className="text-[11px] text-obsidian/50 truncate">
+                          {a.charName} · {a.unlockedAt} · {a.client}
+                        </div>
+                      </div>
+                    </div>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-obsidian text-white shrink-0">
+                      {a.rarity}
+                    </span>
+                  </div>
+                  <div className="mt-3 rounded-xl bg-white p-3 text-xs text-obsidian/85 leading-relaxed">
+                    {a.quote}
+                  </div>
+                  {a.monologue && (
+                    <div className="mt-2 rounded-xl bg-lavender/75 px-3 py-2 text-[11px] text-[#4a4370] leading-relaxed">
+                      {a.monologue}
+                    </div>
+                  )}
+                </Link>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-plum font-semibold pt-1">
+                  <span>{a.playMode}</span>
+                  <div className="inline-flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPosterState({
+                          initialTemplate: 'achievement',
+                          character: null,
+                          bond: null,
+                          schema: null,
+                          activeMemberName: '',
+                          achievement: a,
+                        })
+                      }
+                      className="px-2.5 py-1 rounded-full bg-white border border-plum/20 text-plum text-[11px] font-bold inline-flex items-center gap-1 hover:border-plum/45"
+                    >
+                      <AppIcon name="picture" size={12} /> 生成定格海报
+                    </button>
+                    <Link
+                      to={`/app/mine/achievement/${a.id}`}
+                      className="inline-flex items-center gap-1 hover:underline"
+                    >
+                      查看心动定格 <AppIcon name="right" size={12} />
+                    </Link>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* 待触发成就线索 */}
+        <div className="mt-4 pt-4 border-t border-black/[0.06]">
+          <div className="text-xs font-bold text-obsidian/50 mb-2.5">待触发图鉴线索（{lockedAchs.length} 枚未解锁）</div>
+          {lockedAchs.length === 0 ? (
+            <div className="rounded-2xl bg-surface/70 p-4 text-xs text-obsidian/50">
+              所有图鉴线索都已被真实对话中的心动瞬间点亮。
+            </div>
+          ) : (
+            <>
+              <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {(showAllClues ? lockedAchs : lockedAchs.slice(0, 6)).map(a => (
+                  <Link
+                    to={`/app/mine/achievement/${a.id}`}
+                    key={a.id}
+                    className="rounded-2xl p-3 bg-surface/70 border border-dashed border-black/[0.1] hover:border-plum/30 transition"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-obsidian/70 inline-flex items-center gap-1.5 truncate">
+                        <AppIcon name="lock" size={11} className="text-obsidian/40 shrink-0" />
+                        {a.title}
+                      </span>
+                      <span className="text-[10px] font-bold text-plum shrink-0">{a.charName}</span>
+                    </div>
+                    <div className="text-[11px] text-obsidian/45 mt-1 line-clamp-2">{a.condition}</div>
+                  </Link>
+                ))}
+              </div>
+              {lockedAchs.length > 6 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllClues(v => !v)}
+                  className="mt-3 px-3.5 py-1.5 rounded-full bg-surface border border-black/[0.06] text-[11px] font-bold text-plum hover:border-plum/30 inline-flex items-center gap-1.5"
+                >
+                  <AppIcon name={showAllClues ? 'under' : 'down_s'} size={12} />
+                  {showAllClues ? '收起线索' : `展开全部 ${lockedAchs.length} 枚线索`}
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* 我的 MCP 连接器凭证 */}
+      <div className="bg-white rounded-3xl border border-black/[0.06] p-6 mb-8">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+          <div>
+            <div className="inline-flex items-center gap-2 text-lg font-bold text-obsidian">
+              <AppIcon name="link" size={18} className="text-plum" />
+              我的 MCP 连接器凭证
+            </div>
+            <p className="text-xs text-obsidian/50 mt-0.5">
+              绑定到支持 MCP 的客户端后，任意已领养或自建角色都可同步记忆、调用表情包并自主解锁成就。
+            </p>
+          </div>
+          <span
+            data-testid="mine-agent-status"
+            className={`px-3 py-1 rounded-full text-[11px] font-bold inline-flex items-center gap-1 ${
+              agentConnected
+                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/70'
+                : 'bg-amber-50 text-amber-700 border border-amber-200/80'
+            }`}
+          >
+            {agentConnected ? (
+              <>
+                <AppIcon name="selected" size={12} />
+                已接入{liveMcp.lastClientName ? ` · ${liveMcp.lastClientName}` : ''} ✓
+              </>
+            ) : (
+              <>
+                <AppIcon name="link" size={12} /> 状态：等待检测中{online ? '' : '（离线演示态）'}
+              </>
+            )}
+          </span>
+        </div>
+
+        <div className="space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-2xl bg-surface">
+            <div className="min-w-0">
+              <div className="text-[11px] font-bold text-obsidian/50">远程 MCP Endpoint（Streamable HTTP）</div>
+              <div className="text-xs font-mono text-obsidian mt-0.5 truncate">{liveMcp.httpEndpoint || '—'}</div>
+            </div>
+            <button
+              type="button"
+              onClick={() => copyVal('endpoint', liveMcp.httpEndpoint)}
+              className="chip !py-1.5"
+            >
+              <AppIcon name={copiedField === 'endpoint' ? 'selected' : 'content'} size={12} />
+              {copiedField === 'endpoint' ? '已复制' : '复制地址'}
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-2xl bg-surface">
+            <div className="min-w-0">
+              <div className="text-[11px] font-bold text-obsidian/50">个人 Bearer Token</div>
+              <div className="text-xs font-mono text-obsidian mt-0.5 truncate">
+                {showToken ? liveMcp.tokenFull || liveMcp.tokenMasked : liveMcp.tokenMasked || '—'}
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button type="button" onClick={() => setShowToken(v => !v)} className="chip !py-1.5">
+                <AppIcon name="eye" size={12} />
+                {showToken ? '隐藏' : '显示'}
+              </button>
+              <button
+                type="button"
+                onClick={() => copyVal('token', liveMcp.tokenFull)}
+                className="chip !py-1.5"
+              >
+                <AppIcon name={copiedField === 'token' ? 'selected' : 'content'} size={12} />
+                {copiedField === 'token' ? '已复制' : '复制 Token'}
+              </button>
+              <button
+                type="button"
+                data-testid="rotate-mcp-token"
+                onClick={handleRotateToken}
+                disabled={rotateBusy || !online}
+                className="chip !py-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
+                title="轮换后旧 Token 立即失效，新 Token 仅本次明文展示"
+              >
+                <AppIcon name="refresh" size={12} />
+                {rotateBusy ? '轮换中…' : '轮换 Token'}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {rotateResult && (
+          <div
+            data-testid="rotate-token-result"
+            className={`mt-2.5 rounded-2xl px-3.5 py-3 text-[11px] font-semibold leading-relaxed ${
+              rotateResult.error
+                ? 'bg-rose-50 text-rose-700 border border-rose-200/70'
+                : 'bg-amber-50 text-amber-800 border border-amber-200/70'
+            }`}
+          >
+            {rotateResult.error ? (
+              rotateResult.error
+            ) : (
+              <div className="space-y-1.5">
+                <div>新 Token 已生成，旧 Token 立即失效。以下明文仅本次展示：</div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <code className="px-2 py-1 rounded bg-white font-mono text-[11px] break-all">
+                    {rotateResult.tokenPlaintext}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => copyVal('rotate', rotateResult.tokenPlaintext)}
+                    className="px-2.5 py-1 rounded-full bg-white border border-amber-300/60 text-[11px] font-bold"
+                  >
+                    <AppIcon name={copiedField === 'rotate' ? 'selected' : 'content'} size={11} />
+                    {copiedField === 'rotate' ? '已复制' : '复制'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        <div
+          data-testid="mine-agent-sim-row"
+          className="mt-3 flex flex-wrap items-center justify-between gap-2 p-3.5 rounded-2xl bg-lavender/60 border border-plum/15"
+        >
+          <div className="text-[11px] text-obsidian/65 leading-relaxed flex-1 min-w-[200px]">
+            {agentConnected
+              ? '外部 Agent 已接入 ✓ 打开任意角色详情页或试聊页，可复制「管我一下 + 6 位短码」短指令直接唤出角色。'
+              : online
+                ? '尚未检测到外部 Agent 接入。请把上方 MCP 配置粘贴进客户端并完成一次调用，服务端会在收到调用后自动标记为已接入。'
+                : '尚未检测到外部 Agent 接入。当前后端不可达（离线演示模式），可点右侧按钮模拟已连接，接入状态会全局同步到详情页与试聊页。'}
+          </div>
+          {agentConnected ? (
+            <button
+              type="button"
+              data-testid="mine-reset-agent"
+              onClick={() => setAgentConnected(false)}
+              className="chip !py-1.5"
+            >
+              重置为未接入（离线演示）
+            </button>
+          ) : (
+            <button
+              type="button"
+              data-testid="mine-simulate-connect"
+              onClick={() => {
+                if (online) {
+                  syncAgentStatusFromApi().then(() => {
+                    setAgentConnectedState(isAgentConnected())
+                    setLiveMcp(getLiveMcpInfo())
+                  })
+                  return
+                }
+                setAgentConnected(true, { personaId: 'mine' })
+              }}
+              className="chip !py-1.5"
+            >
+              <AppIcon name="link" size={12} />
+              {online ? '重新检测接入状态' : '模拟 Agent 已连接（离线演示）'}
+            </button>
+          )}
+        </div>
+
+        <div className="mt-4 flex flex-wrap items-center gap-2 text-[11px] text-obsidian/55">
+          <span className="font-bold text-obsidian/70">已验证可直连：</span>
+          {['Chatbox', 'Kelivo', 'RikkaHub', 'Cherry Studio', 'Claude Desktop', '自建微信 Bot'].map(cli => (
+            <span key={cli} className="px-2.5 py-1 rounded-full bg-lavender text-plum font-semibold">
+              {cli}
+            </span>
+          ))}
+          <span className="px-2.5 py-1 rounded-full bg-surface text-obsidian/55">
+            豆包 / DeepSeek 官方手机 App 请用详情页「复制人设 + 表情包下载」
+          </span>
+        </div>
+      </div>
+
+      <SectionTitle>
+        <span className="inline-flex items-center gap-2">
+          <AppIcon name="calendar" size={18} className="text-plum" />最近聊过
+        </span>
+      </SectionTitle>
+      <div className="grid sm:grid-cols-2 gap-3">
+        {recentChats.length > 0 ? (
+          recentChats.map(({ char, bond }) => (
+            <Link
+              to={`/app/mine/bond/${char.id}`}
+              key={char.id}
+              className="bg-white rounded-2xl border border-black/[0.06] p-4 flex items-center gap-4 card-hover"
+            >
+              <div className="avatar w-12 h-12 text-lg font-black text-white rounded-xl shrink-0" style={{ background: char.grad }}>
+                <span className="relative z-10">{char.name.slice(0, 1)}</span>
+              </div>
+              <div className="flex-1 min-w-0">
+                <div className="font-bold text-sm text-obsidian">
+                  {char.name} · {char.category}
+                </div>
+                <div className="text-[11px] text-obsidian/45 mt-1 truncate">
+                  {char.playMode} · {bond?.moodTag || '已对齐开场状态'} · {bond?.turnCount || 0} 轮
+                </div>
+              </div>
+              <AppIcon name="right" size={16} className="text-obsidian/35" />
+            </Link>
+          ))
+        ) : (
+          CHARACTERS.slice(0, 4).map(c => (
+            <Link to={`/app/mine/bond/${c.id}`} key={c.id} className="bg-white rounded-2xl border border-black/[0.06] p-4 flex items-center gap-4 card-hover">
+              <div className="avatar w-12 h-12 text-lg font-black text-white rounded-xl shrink-0" style={{ background: c.grad }}>
+                <span className="relative z-10">{c.name.slice(0, 1)}</span>
+              </div>
+              <div className="flex-1 min-w-0">
+                <div className="font-bold text-sm text-obsidian">{c.name} · {c.category}</div>
+                <div className="text-[11px] text-obsidian/45 mt-1">{c.playMode} · 上次站位：撒娇被管</div>
+              </div>
+              <AppIcon name="right" size={16} className="text-obsidian/35" />
+            </Link>
+          ))
+        )}
+      </div>
+      <div className="bg-white rounded-3xl border border-black/[0.06] p-6 mt-8">
+        <SectionTitle>
+          <span className="inline-flex items-center gap-2">
+            <AppIcon name="collection" size={18} className="text-plum" />他记得你的事 · 私人记忆本
+          </span>
+        </SectionTitle>
+        {privateMemoryChars.length === 0 ? (
+          <div className="rounded-2xl bg-surface p-4 text-xs text-obsidian/55 leading-relaxed">
+            还没有任何私人记忆。打开任意角色的「专属羁绊档案」或先试聊几句，他记得你的事都会出现在这里。
+          </div>
+        ) : (
+          privateMemoryChars.map(item => (
+            <div
+              key={item.personaId}
+              className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-surface mb-2 last:mb-0"
+            >
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-bold text-obsidian flex flex-wrap items-center gap-1.5">
+                  <span>{item.name}</span>
+                  <span className="px-2 py-0.5 rounded-full bg-white text-plum border border-plum/15 text-[10px] font-bold">
+                    {item.memoryCount} 条记忆
+                  </span>
+                </div>
+                <div className="text-[11px] text-obsidian/50 mt-0.5 truncate">
+                  {item.preview || (item.hasBondRecord ? '暂无私人记忆 · 已建立专属羁绊档案' : '暂无记录')}
+                </div>
+              </div>
+              <Link to={`/app/mine/bond/${item.personaId}#memories`} className="chip !py-1.5 shrink-0">
+                编辑
+              </Link>
+            </div>
+          ))
+        )}
+      </div>
+      <div className="bg-white rounded-3xl border border-black/[0.06] p-6 mt-5">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+          <div className="font-bold text-obsidian">个人主页 · 社媒署名（中性展示，不主动导流）</div>
+          <button
+            type="button"
+            data-testid="save-social-links"
+            onClick={handleSaveSocialLinks}
+            disabled={socialSaving || !online}
+            className="px-3.5 py-1.5 rounded-full text-[11px] font-bold text-white disabled:opacity-40 disabled:cursor-not-allowed"
+            style={{ background: '#080909' }}
+          >
+            {socialSaving ? '保存中…' : '保存署名'}
+          </button>
+        </div>
+        {[
+          ['小红书', 'xiaohongshu'],
+          ['抖音', 'douyin'],
+          ['微博', 'weibo'],
+        ].map(([label, key]) => (
+          <div key={key} className="flex items-center gap-3 p-3.5 bg-surface rounded-2xl mb-2 last:mb-0 text-sm">
+            <span className="text-obsidian/65 font-medium w-16 shrink-0">{label}</span>
+            <input
+              value={socialLinks[key] || ''}
+              onChange={e => setSocialLinks(prev => ({ ...prev, [key]: e.target.value.slice(0, 64) }))}
+              placeholder="填纯 ID 或昵称（不支持外链 / 主动导流）"
+              className="flex-1 min-w-0 rounded-xl bg-white border border-black/[0.08] px-3 py-2 text-xs text-obsidian outline-none focus:border-plum/50 placeholder:text-obsidian/35"
+            />
+          </div>
+        ))}
+        {socialHint && (
+          <div className="mt-2.5 rounded-2xl px-3 py-2 text-[11px] font-semibold bg-lavender/70 text-plum border border-plum/15">
+            {socialHint}
+          </div>
+        )}
+      </div>
+
+      {/* 登录 / 注册 / 找回密码抽屉 */}
+      {showAuthDrawer && (
+        <div
+          className="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setShowAuthDrawer(false)}
+        >
+          <div
+            data-testid="auth-drawer"
+            onClick={e => e.stopPropagation()}
+            className="w-full max-w-md bg-white rounded-3xl p-6 shadow-2xl border border-black/[0.08] max-h-[90vh] overflow-y-auto"
+          >
+            <div className="flex items-start justify-between gap-4 pb-4 border-b border-black/[0.06]">
+              <div>
+                <div className="text-[11px] font-bold tracking-widest text-plum">ACCOUNT · 账号</div>
+                <h2 className="text-lg font-black mt-0.5 text-obsidian">
+                  {authMode === 'register' ? '注册新账号' : authMode === 'reset_password' ? '找回密码' : '登录账号'}
+                </h2>
+                <p className="text-xs mt-1 text-obsidian/55">
+                  不登录也能继续使用（零门槛演示态）；登录后羁绊、记忆与成就将绑定到你的账号。
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAuthDrawer(false)}
+                className="w-9 h-9 rounded-full bg-surface grid place-items-center text-obsidian/60 hover:text-obsidian shrink-0"
+                aria-label="关闭"
+              >
+                <AppIcon name="close_circle" size={18} />
+              </button>
+            </div>
+
+            <div className="mt-4 flex gap-1.5">
+              {[
+                ['login', '登录'],
+                ['register', '注册'],
+                ['reset_password', '找回密码'],
+              ].map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => switchAuthMode(mode)}
+                  className={`px-3.5 py-1.5 rounded-full text-[11px] font-bold transition ${
+                    authMode === mode
+                      ? 'bg-obsidian text-white'
+                      : 'bg-surface text-obsidian/60 border border-black/[0.06]'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <div className="mt-4 space-y-2.5">
+              <input
+                value={authEmail}
+                onChange={e => setAuthEmail(e.target.value)}
+                placeholder="邮箱"
+                type="email"
+                className="w-full rounded-2xl bg-surface border border-black/[0.08] px-4 py-3 text-sm text-obsidian outline-none focus:border-plum/50 placeholder:text-obsidian/35"
+              />
+              {authMode !== 'login' && (
+                <div className="flex gap-2">
+                  <input
+                    value={authCode}
+                    onChange={e => setAuthCode(e.target.value)}
+                    placeholder="邮箱验证码"
+                    className="flex-1 min-w-0 rounded-2xl bg-surface border border-black/[0.08] px-4 py-3 text-sm text-obsidian outline-none focus:border-plum/50 placeholder:text-obsidian/35"
+                  />
+                  <button
+                    type="button"
+                    onClick={requestEmailCode}
+                    disabled={authBusy}
+                    className="px-3.5 py-2 rounded-2xl bg-lavender text-plum text-[11px] font-bold shrink-0 disabled:opacity-50"
+                  >
+                    获取验证码
+                  </button>
+                </div>
+              )}
+              <input
+                value={authPassword}
+                onChange={e => setAuthPassword(e.target.value)}
+                placeholder={authMode === 'reset_password' ? '新密码（至少 8 位）' : '密码（至少 8 位）'}
+                type="password"
+                className="w-full rounded-2xl bg-surface border border-black/[0.08] px-4 py-3 text-sm text-obsidian outline-none focus:border-plum/50 placeholder:text-obsidian/35"
+              />
+              {authMode === 'register' && (
+                <input
+                  value={authNickname}
+                  onChange={e => setAuthNickname(e.target.value)}
+                  placeholder="昵称（可选）"
+                  className="w-full rounded-2xl bg-surface border border-black/[0.08] px-4 py-3 text-sm text-obsidian outline-none focus:border-plum/50 placeholder:text-obsidian/35"
+                />
+              )}
+            </div>
+
+            {authHint && (
+              <div className="mt-3 rounded-2xl px-3 py-2 text-[11px] font-semibold bg-lavender/70 text-plum border border-plum/15">
+                {authHint}
+              </div>
+            )}
+            {authError && (
+              <div className="mt-3 rounded-2xl px-3 py-2 text-[11px] font-semibold bg-rose-50 text-rose-700 border border-rose-200/70">
+                {authError}
+              </div>
+            )}
+
+            <button
+              type="button"
+              data-testid="auth-submit"
+              onClick={submitAuth}
+              disabled={authBusy}
+              className="mt-4 w-full py-3 rounded-2xl text-sm font-bold text-white inline-flex items-center justify-center gap-2 disabled:opacity-50"
+              style={{ background: '#080909' }}
+            >
+              {authBusy ? '处理中…' : authMode === 'register' ? '注册并登录' : authMode === 'reset_password' ? '重置密码' : '登录'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      <SharePosterModal
+        open={Boolean(posterState)}
+        onClose={() => setPosterState(null)}
+        initialTemplate={posterState?.initialTemplate || 'bond'}
+        character={posterState?.character || null}
+        bond={posterState?.bond || null}
+        schema={posterState?.schema || null}
+        activeMemberName={posterState?.activeMemberName || ''}
+        achievement={posterState?.achievement || null}
+      />
+    </AppShell>
+  )
+}
+
+/* ---------------- 后台 ---------------- */
+
+const ADMIN_KEY_STORAGE = 'guanwo_admin_key_v1'
+
+function readAdminKey() {
+  try {
+    return typeof window !== 'undefined' ? window.sessionStorage.getItem(ADMIN_KEY_STORAGE) || '' : ''
+  } catch {
+    return ''
+  }
+}
+
+export function Admin() {
+  const tabs = ['投稿审核', '内容配置', '数据看板', '举报处理']
+  const [tab, setTab] = React.useState('投稿审核')
+  const [adminKey, setAdminKey] = React.useState(() => readAdminKey())
+  const [adminKeyInput, setAdminKeyInput] = React.useState(() => readAdminKey())
+  const [unlocked, setUnlocked] = React.useState(false)
+  const [adminError, setAdminError] = React.useState('')
+  const [adminHint, setAdminHint] = React.useState('')
+  const [busy, setBusy] = React.useState(false)
+
+  const [dashboard, setDashboard] = React.useState(null)
+  const [submissions, setSubmissions] = React.useState([])
+  const [reports, setReports] = React.useState([])
+  const [config, setConfig] = React.useState(null)
+  const [bannedInput, setBannedInput] = React.useState('')
+  const [featuredInput, setFeaturedInput] = React.useState('')
+  const [rejectReason, setRejectReason] = React.useState('')
+  const [offline, setOffline] = React.useState(false)
+
+  const adminHeaders = React.useMemo(
+    () => (adminKey ? { 'X-Admin-Key': adminKey } : {}),
+    [adminKey]
+  )
+
+  const adminRequest = React.useCallback(
+    (path, options = {}) =>
+      apiRequest(path, {
+        ...options,
+        headers: { ...(options.headers || {}), ...adminHeaders },
+      }),
+    [adminHeaders]
+  )
+
+  const refresh = React.useCallback(async () => {
+    setAdminError('')
+    try {
+      const [dashRes, subRes, repRes, cfgRes] = await Promise.all([
+        adminRequest('/api/admin/dashboard'),
+        adminRequest('/api/admin/submissions', { query: { status: 'all' } }),
+        adminRequest('/api/admin/reports', { query: { status: 'all' } }),
+        adminRequest('/api/admin/config'),
+      ])
+      setDashboard(dashRes)
+      setSubmissions(Array.isArray(subRes?.items) ? subRes.items : [])
+      setReports(Array.isArray(repRes?.items) ? repRes.items : [])
+      setConfig(cfgRes?.config || null)
+      setBannedInput((cfgRes?.config?.extraBannedWords || []).join('\n'))
+      setFeaturedInput((cfgRes?.config?.featuredPersonaIds || []).join('\n'))
+      setUnlocked(true)
+      setOffline(false)
+    } catch (err) {
+      if (err?.status === 403) {
+        setUnlocked(false)
+        setAdminError('需要管理员权限：请在下方填写 X-Admin-Key，或使用管理员账号登录。')
+      } else if (err?.offline) {
+        setOffline(true)
+        setAdminError('后端不可达：以下为只读演示数据，恢复连接后可继续处理审核与举报。')
+      } else {
+        setAdminError(err?.message || '加载失败，请稍后重试')
+      }
+    }
+  }, [adminRequest])
+
+  React.useEffect(() => {
+    refresh()
+  }, [refresh])
+
+  const handleSaveKey = () => {
+    const key = adminKeyInput.trim()
+    try {
+      window.sessionStorage.setItem(ADMIN_KEY_STORAGE, key)
+    } catch {
+      // ignore
+    }
+    setAdminKey(key)
+    setAdminHint(key ? '管理员 Key 已保存到会话，正在验证…' : '已清除管理员 Key')
+  }
+
+  const handleReview = async (personaId, decision) => {
+    setBusy(true)
+    setAdminError('')
+    try {
+      await adminRequest(`/api/admin/submissions/${encodeURIComponent(personaId)}/review`, {
+        method: 'POST',
+        body: { decision, reason: decision === 'reject' ? rejectReason.trim() : '' },
+      })
+      setRejectReason('')
+      await refresh()
+      setAdminHint(decision === 'approve' ? '已通过审核，角色立即进入广场。' : '已驳回该投稿。')
+    } catch (err) {
+      setAdminError(err?.message || '审核操作失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleResolveReport = async (reportId, action) => {
+    setBusy(true)
+    setAdminError('')
+    try {
+      await adminRequest(`/api/admin/reports/${encodeURIComponent(reportId)}/resolve`, {
+        method: 'POST',
+        body: { action, note: action === 'takedown' ? '举报核实后下架' : '举报核实后保留' },
+      })
+      await refresh()
+      setAdminHint(action === 'takedown' ? '已下架被举报角色。' : '已保留该角色。')
+    } catch (err) {
+      setAdminError(err?.message || '举报处理失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleSaveConfig = async () => {
+    setBusy(true)
+    setAdminError('')
+    try {
+      const res = await adminRequest('/api/admin/config', {
+        method: 'PUT',
+        body: {
+          extraBannedWords: bannedInput
+            .split(/[\n,，]/)
+            .map(w => w.trim())
+            .filter(Boolean),
+          featuredPersonaIds: featuredInput
+            .split(/[\n,，]/)
+            .map(id => id.trim())
+            .filter(Boolean),
+        },
+      })
+      setConfig(res?.config || config)
+      setAdminHint('运营配置已保存并即时生效。')
+    } catch (err) {
+      setAdminError(err?.message || '配置保存失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleToggleManualReview = async value => {
+    setBusy(true)
+    setAdminError('')
+    try {
+      const res = await adminRequest('/api/admin/config', {
+        method: 'PUT',
+        body: { requireManualReview: Boolean(value) },
+      })
+      setConfig(res?.config || config)
+      setAdminHint(value ? '已开启人工审核，投稿将进入待审核队列。' : '已关闭人工审核，合规投稿将直接上架。')
+    } catch (err) {
+      setAdminError(err?.message || '配置保存失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const metrics = dashboard?.metrics
+
+  return (
+    <AppShell>
+      <PageHead title="运营后台" subtitle="投稿审核 · 内容配置 · 数据看板 · 举报处理" />
+
+      {/* 管理员验证区 */}
+      <div
+        data-testid="admin-verify"
+        className="bg-white rounded-3xl border border-black/[0.06] p-4 mb-5 flex flex-wrap items-center gap-3"
+      >
+        <div className="flex items-center gap-2 text-xs font-bold text-obsidian">
+          <AppIcon name="lock" size={14} className="text-plum" />
+          管理员验证
+        </div>
+        <input
+          value={adminKeyInput}
+          onChange={e => setAdminKeyInput(e.target.value)}
+          placeholder="X-Admin-Key（开发默认 gw_admin_dev_key）"
+          className="flex-1 min-w-[220px] rounded-xl bg-surface border border-black/[0.08] px-3.5 py-2 text-xs font-mono text-obsidian outline-none focus:border-plum/50 placeholder:text-obsidian/35"
+        />
+        <button
+          type="button"
+          data-testid="admin-verify-submit"
+          onClick={handleSaveKey}
+          className="px-3.5 py-2 rounded-full text-[11px] font-bold text-white shrink-0"
+          style={{ background: '#080909' }}
+        >
+          保存并验证
+        </button>
+        <span
+          className={`px-2.5 py-1 rounded-full text-[10px] font-bold shrink-0 ${
+            unlocked
+              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/70'
+              : 'bg-amber-50 text-amber-700 border border-amber-200/70'
+          }`}
+        >
+          {unlocked ? '已通过验证' : offline ? '离线（只读演示）' : '未验证'}
+        </span>
+      </div>
+
+      {adminError && (
+        <div className="mb-4 rounded-2xl px-3.5 py-3 text-xs font-semibold bg-rose-50 text-rose-700 border border-rose-200/70">
+          {adminError}
+        </div>
+      )}
+      {adminHint && (
+        <div className="mb-4 rounded-2xl px-3.5 py-3 text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200/70">
+          {adminHint}
+        </div>
+      )}
+
+      <div className="flex gap-2 mb-6 overflow-x-auto scrollbar-none">
+        {tabs.map(t => <button key={t} onClick={() => setTab(t)} className={`chip ${tab === t ? 'active' : ''}`}>{t}</button>)}
+      </div>
+
+      {tab === '数据看板' ? (
+        <div className="space-y-4">
+          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {[
+              ['今日新增投稿', metrics?.todaySubmissions ?? '—'],
+              ['待审核', metrics?.pendingCount ?? '—'],
+              ['累计领用', metrics?.totalUses ?? '—'],
+              ['7日回访率', metrics?.retention7dRate != null ? `${Math.round(metrics.retention7dRate * 100)}%` : '—'],
+              ['待处理举报', metrics?.pendingReports ?? '—'],
+              ['注册用户', metrics?.totalUsers ?? '—'],
+              ['MCP 已接入', metrics?.totalMcpConnected ?? '—'],
+            ].map(([t, n]) => (
+              <div key={t} className="bg-white rounded-3xl p-6 border border-black/[0.06]">
+                <div className="text-sm text-obsidian/50">{t}</div>
+                <div className="text-3xl font-black text-plum mt-2 font-display">{n}</div>
+              </div>
+            ))}
+          </div>
+          <div className="bg-white rounded-3xl border border-black/[0.06] p-5">
+            <div className="font-bold text-obsidian mb-3">最近操作记录</div>
+            {(dashboard?.recentActivity || []).length === 0 ? (
+              <div className="text-xs text-obsidian/45">暂无记录。</div>
+            ) : (
+              <div className="space-y-2">
+                {dashboard.recentActivity.map(item => (
+                  <div key={item.id} className="flex flex-wrap items-center gap-2 text-[11px] text-obsidian/60">
+                    <span className="px-2 py-0.5 rounded bg-surface font-bold text-obsidian/70">{item.action}</span>
+                    <span className="font-mono">{item.targetId}</span>
+                    <span className="text-obsidian/40">{item.createdAt}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      ) : tab === '投稿审核' ? (
+        <div className="bg-white rounded-3xl border border-black/[0.06] overflow-hidden">
+          <div className="p-5 border-b border-black/[0.06] font-bold text-obsidian">
+            投稿审核 · 待处理（{submissions.filter(s => s.auditStatus === 'pending_review').length}）
+          </div>
+          {submissions.length === 0 ? (
+            <div className="p-6 text-xs text-obsidian/45">暂无投稿记录。</div>
+          ) : (
+            submissions.map(s => (
+              <div key={s.id} className="flex flex-wrap items-center gap-3 p-4 border-b border-black/[0.05] last:border-b-0">
+                <div className="flex-1 min-w-[180px]">
+                  <div className="text-sm font-bold text-obsidian">
+                    {s.name} · {s.category}
+                  </div>
+                  <div className="text-[11px] text-obsidian/45 mt-0.5">
+                    by @{s.authorName} · {s.age} 岁 · {s.playMode} · {String(s.createdAt || '').slice(0, 10)}
+                  </div>
+                  {s.auditReason && (
+                    <div className="text-[11px] text-rose-600 mt-1">驳回原因：{s.auditReason}</div>
+                  )}
+                  {s.machineAudit?.reasons?.length > 0 && (
+                    <div className="text-[11px] text-amber-600 mt-1">
+                      机审提示：{s.machineAudit.reasons.join('；')}
+                    </div>
+                  )}
+                </div>
+                <span className="chip !py-1 !text-[11px]">
+                  {s.auditStatus === 'pending_review'
+                    ? '待审核'
+                    : s.auditStatus === 'approved'
+                      ? '已上架'
+                      : s.auditStatus === 'rejected'
+                        ? '已驳回'
+                        : '已下架'}
+                </span>
+                {s.auditStatus === 'pending_review' && (
+                  <>
+                    <button
+                      type="button"
+                      data-testid={`admin-approve-${s.id}`}
+                      disabled={busy}
+                      onClick={() => handleReview(s.id, 'approve')}
+                      className="btn-ghost px-3 py-1.5 text-xs disabled:opacity-40"
+                    >
+                      通过
+                    </button>
+                    <button
+                      type="button"
+                      data-testid={`admin-reject-${s.id}`}
+                      disabled={busy || !rejectReason.trim()}
+                      onClick={() => handleReview(s.id, 'reject')}
+                      className="chip !py-1.5 !text-xs disabled:opacity-40 disabled:cursor-not-allowed"
+                      title={rejectReason.trim() ? '驳回该投稿' : '请先在下方填写驳回原因'}
+                    >
+                      驳回
+                    </button>
+                  </>
+                )}
+              </div>
+            ))
+          )}
+          <div className="p-4 border-t border-black/[0.06]">
+            <label className="text-[11px] font-bold text-obsidian/60">驳回原因（驳回时必填）</label>
+            <input
+              value={rejectReason}
+              onChange={e => setRejectReason(e.target.value)}
+              placeholder="如：年龄设定不合规 / 含导流内容"
+              className="mt-1.5 w-full rounded-xl bg-surface border border-black/[0.08] px-3.5 py-2.5 text-xs text-obsidian outline-none focus:border-plum/50 placeholder:text-obsidian/35"
+            />
+          </div>
+        </div>
+      ) : tab === '举报处理' ? (
+        <div className="bg-white rounded-3xl border border-black/[0.06] overflow-hidden">
+          <div className="p-5 border-b border-black/[0.06] font-bold text-obsidian">
+            举报处理（{reports.filter(r => r.status === 'pending').length} 条待处理）
+          </div>
+          {reports.length === 0 ? (
+            <div className="p-6 text-xs text-obsidian/45">暂无举报记录。</div>
+          ) : (
+            reports.map(r => (
+              <div key={r.id} className="flex flex-wrap items-center gap-3 p-4 border-b border-black/[0.05] last:border-b-0">
+                <div className="flex-1 min-w-[180px]">
+                  <div className="text-sm font-bold text-obsidian">
+                    {REPORT_REASON_LABELS[r.reasonType] || r.reasonType}
+                  </div>
+                  <div className="text-[11px] text-obsidian/45 mt-0.5 font-mono">
+                    {r.personaId} · {String(r.createdAt || '').slice(0, 16)}
+                  </div>
+                  {r.detail && <div className="text-[11px] text-obsidian/60 mt-1">补充：{r.detail}</div>}
+                </div>
+                <span className="chip !py-1 !text-[11px]">
+                  {r.status === 'pending' ? '待处理' : r.status === 'resolved_keep' ? '已保留' : '已下架'}
+                </span>
+                {r.status === 'pending' && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleResolveReport(r.id, 'keep')}
+                      className="btn-ghost px-3 py-1.5 text-xs disabled:opacity-40"
+                    >
+                      保留
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleResolveReport(r.id, 'takedown')}
+                      className="chip !py-1.5 !text-xs disabled:opacity-40"
+                    >
+                      下架
+                    </button>
+                  </>
+                )}
+              </div>
+            ))
+          )}
+        </div>
+      ) : (
+        <div className="bg-white rounded-3xl border border-black/[0.06] p-5 space-y-5">
+          <div className="font-bold text-obsidian">内容配置</div>
+          <div>
+            <label className="text-[11px] font-bold text-obsidian/60">自定义违禁词（每行一个，命中即机审拦截）</label>
+            <textarea
+              value={bannedInput}
+              onChange={e => setBannedInput(e.target.value)}
+              rows={4}
+              placeholder="如：私下交易"
+              className="mt-1.5 w-full rounded-xl bg-surface border border-black/[0.08] px-3.5 py-2.5 text-xs text-obsidian outline-none focus:border-plum/50 placeholder:text-obsidian/35"
+            />
+          </div>
+          <div>
+            <label className="text-[11px] font-bold text-obsidian/60">精选角色 id（每行一个）</label>
+            <textarea
+              value={featuredInput}
+              onChange={e => setFeaturedInput(e.target.value)}
+              rows={4}
+              placeholder="c1\nc2"
+              className="mt-1.5 w-full rounded-xl bg-surface border border-black/[0.08] px-3.5 py-2.5 text-xs font-mono text-obsidian outline-none focus:border-plum/50 placeholder:text-obsidian/35"
+            />
+          </div>
+          <label className="flex items-center gap-2 text-xs font-bold text-obsidian/70">
+            <input
+              type="checkbox"
+              checked={config?.requireManualReview !== false}
+              onChange={e => handleToggleManualReview(e.target.checked)}
+              disabled={busy}
+              className="accent-plum"
+            />
+            开启人工审核（关闭后合规投稿直接上架广场）
+          </label>
+          <button
+            type="button"
+            data-testid="admin-save-config"
+            onClick={handleSaveConfig}
+            disabled={busy}
+            className="px-4 py-2 rounded-full text-xs font-bold text-white disabled:opacity-40"
+            style={{ background: '#080909' }}
+          >
+            {busy ? '保存中…' : '保存配置'}
+          </button>
+        </div>
+      )}
+    </AppShell>
+  )
+}
+
+const REPORT_REASON_LABELS = {
+  underage: '疑似未成年 / 年龄不合规',
+  nsfw: '色情露骨内容',
+  ooc_abuse: 'OOC / 虐待越界',
+  traffic_diversion: '导流 / 站外引流',
+  other: '其他问题',
+}
