@@ -115,7 +115,9 @@ export function resolveUserContext(req, db, config) {
   const authHeader = String(req.headers.authorization || '')
   const bearer = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : ''
   const headerSession = String(req.headers['x-session-token'] || '').trim()
-  const cookieSession = String(cookies[SESSION_COOKIE] || '').trim()
+  const cookieSession = req.headers['x-session-cleared'] === '1'
+    ? ''
+    : String(cookies[SESSION_COOKIE] || '').trim()
 
   // MCP Token（gw_live_ 前缀）不是会话凭证，忽略
   const candidates = [bearer, headerSession, cookieSession].filter(
@@ -126,7 +128,7 @@ export function resolveUserContext(req, db, config) {
   if (explicit) {
     const token = candidates[0]
     const row = db.get(
-      'SELECT s.token_hash, s.user_id, s.expires_at, s.revoked_at, u.role, u.status, u.nickname, u.email, u.is_demo, u.mcp_user_key, u.social_links_json, u.created_at, u.updated_at FROM user_sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?',
+      'SELECT s.token_hash, s.user_id, s.expires_at, s.revoked_at, u.id, u.role, u.status, u.nickname, u.email, u.is_demo, u.mcp_user_key, u.social_links_json, u.created_at, u.updated_at FROM user_sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?',
       sha256(token),
     )
     if (!row) throw errors.unauthorized('会话无效或已过期，请重新登录')

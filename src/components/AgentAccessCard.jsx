@@ -15,6 +15,8 @@ import {
 } from '../utils/shortCode'
 import {
   apiRequest,
+  captureSessionSnapshot,
+  isSessionSnapshotActive,
   getCurrentUser,
   isBackendOnline,
   LIVE_MCP_UPDATED_EVENT,
@@ -65,14 +67,16 @@ export default function AgentAccessCard({ character, compact = false }) {
   React.useEffect(() => {
     let cancelled = false
     const load = async () => {
+      const snap = captureSessionSnapshot()
+      const isCurrent = () => !cancelled && isSessionSnapshotActive(snap)
       try {
         const [me, status] = await Promise.all([
-          apiRequest('/api/me/mcp'),
-          apiRequest('/api/mcp/status'),
+          apiRequest('/api/me/mcp', { sessionSnapshot: snap }),
+          apiRequest('/api/mcp/status', { sessionSnapshot: snap }),
         ])
-        if (cancelled) return
+        if (!isCurrent()) return
         if (me?.httpEndpoint) {
-          const userKey = me.userKey || getCurrentUser()?.mcpUserKey || ''
+          const userKey = me.userKey || getCurrentUser(snap)?.mcpUserKey || ''
           // 写回全局缓存：详情页 / 我的页共用同一份实时凭证
           const merged = writeLiveMcpInfo({
             userKey,
@@ -81,15 +85,16 @@ export default function AgentAccessCard({ character, compact = false }) {
             httpEndpoint: me.httpEndpoint,
             tokenMasked: me.tokenMasked,
             ...(me.tokenFullPreview ? { tokenFull: me.tokenFullPreview } : { tokenFullPreview: null }),
-          })
-          setLiveInfo(merged)
+          }, snap)
+          if (!isCurrent()) return
+          setLiveInfo(prev => merged || { ...(prev || {}), userKey, endpoint: me.endpoint, sseEndpoint: me.sseEndpoint, httpEndpoint: me.httpEndpoint, tokenMasked: me.tokenMasked, tokenFull: me.tokenFullPreview || '', connected: Boolean(status?.connected), lastClientName: status?.lastClientName || '', lastTransport: status?.lastTransport || '' })
         }
         if (status) {
           setConnected(Boolean(status.connected))
         }
         setOnline(true)
       } catch {
-        if (!cancelled) setOnline(isBackendOnline())
+        if (isCurrent()) setOnline(isBackendOnline())
       }
     }
     load()
@@ -237,7 +242,7 @@ export default function AgentAccessCard({ character, compact = false }) {
         >
           <AppIcon name={connected ? 'selected' : 'loop'} size={12} />
           {connected
-            ? `已接入${liveInfo.lastClientName ? ` · ${liveInfo.lastClientName}` : ''} ✓`
+            ? `已接入${liveInfo?.lastClientName ? ` · ${liveInfo?.lastClientName}` : ''} ✓`
             : '等待检测中'}
         </span>
       </div>
@@ -306,8 +311,13 @@ export default function AgentAccessCard({ character, compact = false }) {
               </span>
             </div>
             <span className="text-[10px] font-mono" style={{ color: 'rgba(8,9,9,.4)' }}>
-              Token: {liveInfo.tokenMasked || '—'}
+              Token: {liveInfo?.tokenMasked || '—'}
             </span>
+            {liveInfo?.httpEndpoint && (
+              <span className="block text-[10px] font-mono break-all" style={muted}>
+                端点: {liveInfo.httpEndpoint}
+              </span>
+            )}
           </div>
 
           <div className="mt-3 flex flex-wrap items-center gap-1.5">
@@ -380,14 +390,14 @@ export default function AgentAccessCard({ character, compact = false }) {
             >
               <AppIcon name={connected ? 'selected' : 'loop'} size={12} />
               {connected
-                ? `已接入${liveInfo.lastClientName ? ` · ${liveInfo.lastClientName}` : ''} ✓`
+                ? `已接入${liveInfo?.lastClientName ? ` · ${liveInfo?.lastClientName}` : ''} ✓`
                 : '等待检测中…'}
             </span>
           </div>
           <p className="mt-2 text-[11px] leading-relaxed" style={muted}>
             {connected
               ? `外部 Agent 已接入本账号${
-                  liveInfo.lastClientName ? `（${liveInfo.lastClientName}${liveInfo.lastTransport ? ` · ${liveInfo.lastTransport}` : ''}）` : ''
+                  liveInfo?.lastClientName ? `（${liveInfo?.lastClientName}${liveInfo?.lastTransport ? ` · ${liveInfo?.lastTransport}` : ''}）` : ''
                 }，可以在对话框里发送「管我一下 ${shortCode}」唤出${character?.name || '对应角色'}。`
               : online
                 ? '把第 ① 步的配置粘贴进你的 Agent 客户端并启用。服务端检测到真实接入后，这里会自动变为「已接入 ✓」并解锁短指令复制。'

@@ -4,8 +4,11 @@ import { AppShell, PageHead, SectionTitle } from '../components'
 import { CHARACTERS, getLiveMcpInfo } from '../data'
 import {
   getPublishedPersonas,
-  deletePublishedPersona,
+  getUnclaimedLegacyDrafts,
+  claimLegacyDraft,
+  discardUnclaimedLegacyDraft,
   deletePersonaViaApi,
+  migrateLegacyLocalDrafts,
   syncPersonasFromApi,
   PERSONAS_UPDATED_EVENT,
 } from '../utils/customPersonas'
@@ -31,9 +34,28 @@ import {
   syncAchievementsFromApi,
 } from '../utils/userAchievements'
 import {
+  API_BOOTSTRAP_EVENT,
   apiRequest,
+  announceSessionChange,
+  captureSessionSnapshot,
+  isSessionSnapshotActive,
   clearSessionToken,
+  buildSessionSnapshotForToken,
+  sessionCacheKey,
+  writeJsonCache,
+  clearUserSessionCaches,
   getCurrentUser,
+  getSessionKey,
+  getSessionToken,
+  SESSION_CHANGED_EVENT,
+  SESSION_TOKEN_KEY,
+  PENDING_LOGOUT_KEY,
+  USER_INFO_KEY,
+  cacheCurrentUser,
+  hasUserId,
+  getSessionTag,
+  isPendingLogout,
+  setPendingLogout,
   isBackendOnline,
   LIVE_MCP_UPDATED_EVENT,
   setSessionToken,
@@ -105,6 +127,9 @@ export function Mine() {
   const [showToken, setShowToken] = React.useState(false)
   const [copiedField, setCopiedField] = React.useState('')
   const [myPersonas, setMyPersonas] = React.useState(() => getPublishedPersonas())
+  const [unclaimedDrafts, setUnclaimedDrafts] = React.useState(getUnclaimedLegacyDrafts)
+  const [draftRecoveryDismissed, setDraftRecoveryDismissed] = React.useState(false)
+  const [draftRecoveryError, setDraftRecoveryError] = React.useState('')
   const [bondRevision, setBondRevision] = React.useState(0)
   const [achievementRevision, setAchievementRevision] = React.useState(0)
   const [memoryRevision, setMemoryRevision] = React.useState(0)
@@ -127,19 +152,66 @@ export function Mine() {
   const [authBusy, setAuthBusy] = React.useState(false)
 
   // 社媒署名表单
-  const [socialLinks, setSocialLinks] = React.useState({ xiaohongshu: '', douyin: '', weibo: '' })
+  const [socialLinks, setSocialLinks] = React.useState(() => currentUser?.socialLinks || {})
   const [socialSaving, setSocialSaving] = React.useState(false)
   const [socialHint, setSocialHint] = React.useState('')
+
+  const userIdRef = React.useRef(currentUser?.id ?? null)
+  const renderedSessionKey = getSessionKey()
+  const openPoster = snapshot => {
+    if (renderedSessionKey === getSessionKey()) {
+      setPosterState({ ...snapshot, sessionKey: renderedSessionKey })
+    }
+  }
+
+  const applyUser = React.useCallback((user, sessionKey) => {
+    const isCurrent = () => typeof sessionKey === 'string'
+      ? sessionKey === getSessionKey()
+      : isSessionSnapshotActive(sessionKey)
+    if (!isCurrent() || (user && !cacheCurrentUser(user, sessionKey))) return false
+    const nextPersonas = getPublishedPersonas()
+    if (!isCurrent()) return false
+    const id = user?.id ?? null
+    if (userIdRef.current !== id) setPosterState(null)
+    userIdRef.current = id
+    setCurrentUser(user)
+    setSocialLinks(user?.socialLinks || {})
+    setMyPersonas(nextPersonas)
+    setSocialHint('')
+    return true
+  }, [])
 
   // Token 轮换
   const [rotateResult, setRotateResult] = React.useState(null)
   const [rotateBusy, setRotateBusy] = React.useState(false)
 
   React.useEffect(() => {
-    const sync = () => setMyPersonas(getPublishedPersonas())
+    const sync = () => {
+      setMyPersonas(getPublishedPersonas())
+      setUnclaimedDrafts(getUnclaimedLegacyDrafts())
+    }
     const syncBonds = () => setBondRevision(v => v + 1)
     const syncAchievements = () => setAchievementRevision(v => v + 1)
     const syncMemories = () => setMemoryRevision(v => v + 1)
+    const syncUser = e => {
+      if (e?.detail?.user) applyUser(e.detail.user, e.detail.sessionKey)
+    }
+    const syncSession = () => {
+      const user = getCurrentUser()
+      userIdRef.current = user?.id ?? null
+      setPosterState(null)
+      setDraftRecoveryDismissed(false)
+      setDraftRecoveryError('')
+      setRotateResult(null)
+      setShowToken(false)
+      setLiveMcp(getLiveMcpInfo())
+      setCurrentUser(user)
+      setSocialLinks(user?.socialLinks || {})
+      sync()
+    }
+    const syncStoredSession = e => {
+      if ([SESSION_TOKEN_KEY, PENDING_LOGOUT_KEY, USER_INFO_KEY, null].includes(e.key) || e.key?.startsWith(`${USER_INFO_KEY}:`)) syncSession()
+    }
     const syncAgent = () => {
       setAgentConnectedState(isAgentConnected())
       setLiveMcp(getLiveMcpInfo())
@@ -150,6 +222,9 @@ export function Mine() {
     window.addEventListener(PRIVATE_MEMORIES_EVENT, syncMemories)
     window.addEventListener(AGENT_ACCESS_EVENT, syncAgent)
     window.addEventListener(LIVE_MCP_UPDATED_EVENT, syncAgent)
+    window.addEventListener(API_BOOTSTRAP_EVENT, syncUser)
+    window.addEventListener(SESSION_CHANGED_EVENT, syncSession)
+    window.addEventListener('storage', syncStoredSession)
     window.addEventListener('storage', sync)
     window.addEventListener('storage', syncBonds)
     window.addEventListener('storage', syncAchievements)
@@ -162,40 +237,46 @@ export function Mine() {
       window.removeEventListener(PRIVATE_MEMORIES_EVENT, syncMemories)
       window.removeEventListener(AGENT_ACCESS_EVENT, syncAgent)
       window.removeEventListener(LIVE_MCP_UPDATED_EVENT, syncAgent)
+      window.removeEventListener(API_BOOTSTRAP_EVENT, syncUser)
+      window.removeEventListener(SESSION_CHANGED_EVENT, syncSession)
+      window.removeEventListener('storage', syncStoredSession)
       window.removeEventListener('storage', sync)
       window.removeEventListener('storage', syncBonds)
       window.removeEventListener('storage', syncAchievements)
       window.removeEventListener('storage', syncMemories)
       window.removeEventListener('storage', syncAgent)
     }
-  }, [])
+  }, [applyUser])
 
   // 挂载时拉取服务端数据
   React.useEffect(() => {
     let cancelled = false
+    const sessionSnap = captureSessionSnapshot()
+    const isCurrent = () => !cancelled && isSessionSnapshotActive(sessionSnap)
     const safe = p =>
       Promise.resolve(p)
         .then(() => {
-          if (cancelled) return
+          if (!isCurrent()) return
           setMyPersonas(getPublishedPersonas())
           setBondRevision(v => v + 1)
           setAchievementRevision(v => v + 1)
-          setCurrentUser(getCurrentUser())
           setLiveMcp(getLiveMcpInfo())
           setOnline(isBackendOnline())
         })
         .catch(() => {})
 
-    safe(apiRequest('/api/me').catch(() => null))
-    safe(apiRequest('/api/me/mcp').then(res => {
-      if (res?.httpEndpoint) {
+    safe(apiRequest('/api/me', { sessionSnapshot: sessionSnap }).then(res => {
+      if (isCurrent() && hasUserId(res?.user)) applyUser(res.user, sessionSnap)
+    }).catch(() => null))
+    safe(apiRequest('/api/me/mcp', { sessionSnapshot: sessionSnap }).then(res => {
+      if (isCurrent() && res?.httpEndpoint) {
         writeLiveMcpInfo({
           endpoint: res.endpoint,
           sseEndpoint: res.sseEndpoint,
           httpEndpoint: res.httpEndpoint,
           tokenMasked: res.tokenMasked,
           tokenFull: res.tokenFullPreview || '',
-        })
+        }, sessionSnap)
       }
       return res
     }).catch(() => null))
@@ -206,7 +287,7 @@ export function Mine() {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [applyUser])
 
   const evolvedBonds = React.useMemo(() => {
     const store = getAllUserBonds()
@@ -267,7 +348,7 @@ export function Mine() {
 
   const openBondPoster = ({ char, bond, schema, achievement }) => {
     const memberName = char.groupCast?.[0]?.name || ''
-    setPosterState({
+    openPoster({
       initialTemplate: 'bond',
       character: char,
       bond,
@@ -331,11 +412,69 @@ export function Mine() {
     }
   }
 
+  const completeAuthentication = (res, startSessionKey) => {
+    if (getSessionKey() !== startSessionKey) throw new Error('会话已切换，请重试。')
+    if (!res?.sessionToken || !hasUserId(res.user)) throw new Error('服务端未返回有效的账号身份。')
+    migrateLegacyLocalDrafts()
+    const startSnapshot = captureSessionSnapshot()
+    if (startSnapshot.key !== startSessionKey || !isSessionSnapshotActive(startSnapshot)) throw new Error('会话已切换，请重试。')
+    try {
+      const probeKey = 'guanwo_login_storage_probe'
+      const storage = window.localStorage
+      storage.setItem(probeKey, '1')
+      const written = storage.getItem(probeKey) === '1'
+      storage.removeItem(probeKey)
+      if (!written) throw new Error('登录存储探测未读回写入值')
+    } catch {
+      throw new Error('无法保存登录会话，请清理浏览器存储空间后重试')
+    }
+    if (!isSessionSnapshotActive(startSnapshot)) throw new Error('会话已切换，请重试。')
+    setPosterState(null)
+    if (!clearUserSessionCaches(startSnapshot) || captureSessionSnapshot().token !== startSnapshot.token) {
+      throw new Error('会话已切换，请重试。')
+    }
+    if (startSnapshot.token) setPendingLogout(true, { notify: false, forToken: startSnapshot.token })
+    const preparedSnapshot = captureSessionSnapshot()
+    const targetSnapshot = buildSessionSnapshotForToken(res.sessionToken)
+    const entry = { user: res.user, sessionTag: targetSnapshot.tag }
+    if (!writeJsonCache(sessionCacheKey(USER_INFO_KEY, targetSnapshot), entry) ||
+        !isSessionSnapshotActive(preparedSnapshot)) {
+      if (isSessionSnapshotActive(preparedSnapshot)) announceSessionChange(preparedSnapshot)
+      throw new Error('无法保存账号资料，请检查浏览器存储后重试')
+    }
+    if (!setSessionToken(res.sessionToken, { notify: false, preservePendingLogout: true, expectedToken: preparedSnapshot.token })) {
+      const cacheKey = sessionCacheKey(USER_INFO_KEY, targetSnapshot)
+      if (window.localStorage.getItem(cacheKey) === JSON.stringify(entry)) window.localStorage.removeItem(cacheKey)
+      if (window.localStorage.getItem(SESSION_TOKEN_KEY) !== preparedSnapshot.token) throw new Error('会话已切换，请重试。')
+      if (isSessionSnapshotActive(preparedSnapshot)) announceSessionChange(preparedSnapshot)
+      throw new Error('无法保存登录会话，请清理浏览器存储空间后重试')
+    }
+    if (window.localStorage.getItem(SESSION_TOKEN_KEY) !== res.sessionToken) {
+      throw new Error('会话已切换，请重试。')
+    }
+    setPendingLogout(false, { notify: false, expectedToken: res.sessionToken })
+    const loginSnapshot = captureSessionSnapshot()
+    if (loginSnapshot.token !== res.sessionToken || !isSessionSnapshotActive(loginSnapshot)) {
+      if (window.localStorage.getItem(SESSION_TOKEN_KEY) === res.sessionToken) setPendingLogout(true, { notify: false, forToken: res.sessionToken })
+      throw new Error('会话已切换，请重试。')
+    }
+    applyUser(res.user, loginSnapshot)
+    announceSessionChange(loginSnapshot)
+    setRotateResult(null)
+    setShowToken(false)
+  }
+
   const submitAuth = async () => {
     setAuthHint('')
     setAuthError('')
     setAuthBusy(true)
     try {
+      const startSessionKey = getSessionKey()
+      const commitAuthentication = async res => {
+        const commit = () => completeAuthentication(res, startSessionKey)
+        if (globalThis.navigator?.locks?.request) await globalThis.navigator.locks.request(SESSION_TOKEN_KEY, commit)
+        else commit()
+      }
       if (authMode === 'register') {
         const res = await apiRequest('/api/auth/register', {
           method: 'POST',
@@ -346,8 +485,7 @@ export function Mine() {
             nickname: authNickname.trim() || undefined,
           },
         })
-        if (res?.sessionToken) setSessionToken(res.sessionToken)
-        setCurrentUser(res?.user || null)
+        await commitAuthentication(res)
         setAuthHint('注册成功，已自动登录。')
         setShowAuthDrawer(false)
       } else if (authMode === 'login') {
@@ -355,8 +493,7 @@ export function Mine() {
           method: 'POST',
           body: { email: authEmail.trim(), password: authPassword },
         })
-        if (res?.sessionToken) setSessionToken(res.sessionToken)
-        setCurrentUser(res?.user || null)
+        await commitAuthentication(res)
         setAuthHint('登录成功。')
         setShowAuthDrawer(false)
       } else {
@@ -376,23 +513,34 @@ export function Mine() {
   }
 
   const handleLogout = async () => {
-    try {
-      await apiRequest('/api/auth/logout', { method: 'POST', body: {} })
-    } catch {
-      // 离线时也清理本地令牌
-    }
-    clearSessionToken()
-    setCurrentUser(null)
+    setPosterState(null)
+    migrateLegacyLocalDrafts()
+    setPendingLogout(true, { notify: false })
+    const logoutRequest = apiRequest('/api/auth/logout', { method: 'POST', body: {} })
+    clearUserSessionCaches()
+    const tokenCleared = clearSessionToken()
+    const startSessionKey = getSessionKey()
+    setRotateResult(null)
+    setShowToken(false)
+    applyUser(null, startSessionKey)
     setLiveMcp(getLiveMcpInfo())
+    try {
+      await logoutRequest
+      if (tokenCleared && getSessionKey() === startSessionKey) setPendingLogout(false)
+    } catch {
+      // 登出标记在离线和刷新后继续隔离旧 Cookie。
+    }
   }
 
   /* ---------------- MCP 凭证 ---------------- */
 
   const handleRotateToken = async () => {
+    const session = getSessionKey()
     setRotateBusy(true)
     setRotateResult(null)
     try {
       const res = await apiRequest('/api/me/mcp/rotate', { method: 'POST', body: {} })
+      if (session !== getSessionKey()) return
       setRotateResult({
         tokenPlaintext: res?.tokenPlaintext || '',
         tokenMasked: res?.tokenMasked || '',
@@ -401,7 +549,9 @@ export function Mine() {
       setLiveMcp(getLiveMcpInfo())
       syncAgentStatusFromApi()
     } catch (err) {
-      setRotateResult({ error: err?.message || '轮换失败，请稍后重试' })
+      if (session === getSessionKey()) {
+        setRotateResult({ error: err?.message || '轮换失败，请稍后重试' })
+      }
     } finally {
       setRotateBusy(false)
     }
@@ -410,6 +560,7 @@ export function Mine() {
   /* ---------------- 社媒署名 ---------------- */
 
   const handleSaveSocialLinks = async () => {
+    const session = getSessionKey()
     setSocialSaving(true)
     setSocialHint('')
     try {
@@ -423,10 +574,11 @@ export function Mine() {
           },
         },
       })
-      const saved = res?.user?.socialLinks
-      if (saved) setSocialLinks(saved)
+      if (session !== getSessionKey()) return
+      if (res?.user) applyUser(res.user, session)
       setSocialHint('已保存。社媒署名仅作中性展示，不支持外链与主动导流。')
     } catch (err) {
+      if (session !== getSessionKey()) return
       if (err?.status === 422) {
         const reasons = Array.isArray(err?.details) ? err.details.join('；') : err?.message
         setSocialHint(`保存被拒：${reasons}`)
@@ -628,7 +780,7 @@ export function Mine() {
         )}
       </div>
 
-      {myPersonas.length > 0 && (
+      {(myPersonas.length > 0 || (unclaimedDrafts.length > 0 && !draftRecoveryDismissed)) && (
         <div className="bg-white rounded-3xl border border-black/[0.06] p-6 mb-8">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
             <div className="inline-flex items-center gap-2 text-lg font-bold text-obsidian">
@@ -639,6 +791,36 @@ export function Mine() {
               <AppIcon name="add" size={12} /> 继续捏新角色
             </Link>
           </div>
+          {unclaimedDrafts.length > 0 && !draftRecoveryDismissed && (
+            <div className="mb-4 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-obsidian">
+              <h3 className="font-bold">恢复旧版工坊草稿（{unclaimedDrafts.length}）</h3>
+              <p className="my-2">这些草稿保存在当前浏览器，确认认领后才会加入当前会话的创作列表。</p>
+              <ul className="space-y-2">
+                {unclaimedDrafts.map(draft => {
+                  const timestamp = draft.updatedAt || draft.publishedAt || draft.createdAt
+                  const date = timestamp ? new Date(timestamp) : null
+                  return (
+                    <li key={draft.id} className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold">{draft.name || '未命名草稿'}</span>
+                      <span className="text-obsidian/60">{date && !Number.isNaN(date.getTime()) ? date.toLocaleString() : '时间未知'}</span>
+                      <button type="button" className="chip" onClick={() => {
+                        const key = getSessionKey()
+                        if (key !== renderedSessionKey || !window.confirm('确认将此草稿认领到当前会话？')) return
+                        if (getSessionKey() !== key) return
+                        setDraftRecoveryError(claimLegacyDraft(draft.id) ? '' : '无法认领草稿，请检查浏览器存储后重试。')
+                      }}>{currentUser ? '认领到当前账号' : '认领到当前会话'}</button>
+                      <button type="button" className="chip" onClick={() => {
+                        if (!window.confirm('确认永久丢弃此旧版草稿？')) return
+                        setDraftRecoveryError(discardUnclaimedLegacyDraft(draft.id) ? '' : '无法丢弃草稿，请重试。')
+                      }}>丢弃</button>
+                    </li>
+                  )
+                })}
+              </ul>
+              {draftRecoveryError && <p role="alert" className="mt-2 text-rose-700">{draftRecoveryError}</p>}
+              <button type="button" className="chip mt-3" onClick={() => setDraftRecoveryDismissed(true)}>暂不处理</button>
+            </div>
+          )}
           <div className="grid sm:grid-cols-2 gap-3">
             {myPersonas.map(p => (
               <div key={p.id} className="rounded-2xl p-4 bg-surface border border-black/[0.05] flex items-center gap-3.5">
@@ -756,7 +938,7 @@ export function Mine() {
                     <button
                       type="button"
                       onClick={() =>
-                        setPosterState({
+                        openPoster({
                           initialTemplate: 'achievement',
                           character: null,
                           bond: null,
@@ -847,7 +1029,7 @@ export function Mine() {
             {agentConnected ? (
               <>
                 <AppIcon name="selected" size={12} />
-                已接入{liveMcp.lastClientName ? ` · ${liveMcp.lastClientName}` : ''} ✓
+                已接入{liveMcp?.lastClientName ? ` · ${liveMcp?.lastClientName}` : ''} ✓
               </>
             ) : (
               <>
@@ -861,11 +1043,11 @@ export function Mine() {
           <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-2xl bg-surface">
             <div className="min-w-0">
               <div className="text-[11px] font-bold text-obsidian/50">远程 MCP Endpoint（Streamable HTTP）</div>
-              <div className="text-xs font-mono text-obsidian mt-0.5 truncate">{liveMcp.httpEndpoint || '—'}</div>
+              <div className="text-xs font-mono text-obsidian mt-0.5 truncate">{liveMcp?.httpEndpoint || '—'}</div>
             </div>
             <button
               type="button"
-              onClick={() => copyVal('endpoint', liveMcp.httpEndpoint)}
+              onClick={() => copyVal('endpoint', liveMcp?.httpEndpoint)}
               className="chip !py-1.5"
             >
               <AppIcon name={copiedField === 'endpoint' ? 'selected' : 'content'} size={12} />
@@ -877,7 +1059,7 @@ export function Mine() {
             <div className="min-w-0">
               <div className="text-[11px] font-bold text-obsidian/50">个人 Bearer Token</div>
               <div className="text-xs font-mono text-obsidian mt-0.5 truncate">
-                {showToken ? liveMcp.tokenFull || liveMcp.tokenMasked : liveMcp.tokenMasked || '—'}
+                {showToken ? liveMcp?.tokenFull || liveMcp?.tokenMasked : liveMcp?.tokenMasked || '—'}
               </div>
             </div>
             <div className="flex items-center gap-2">
@@ -887,7 +1069,7 @@ export function Mine() {
               </button>
               <button
                 type="button"
-                onClick={() => copyVal('token', liveMcp.tokenFull)}
+                onClick={() => copyVal('token', liveMcp?.tokenFull)}
                 className="chip !py-1.5"
               >
                 <AppIcon name={copiedField === 'token' ? 'selected' : 'content'} size={12} />
@@ -1228,7 +1410,7 @@ export function Mine() {
       )}
 
       <SharePosterModal
-        open={Boolean(posterState)}
+        open={Boolean(posterState) && posterState.sessionKey === getSessionKey()}
         onClose={() => setPosterState(null)}
         initialTemplate={posterState?.initialTemplate || 'bond'}
         character={posterState?.character || null}
@@ -1247,7 +1429,8 @@ const ADMIN_KEY_STORAGE = 'guanwo_admin_key_v1'
 
 function readAdminKey() {
   try {
-    return typeof window !== 'undefined' ? window.sessionStorage.getItem(ADMIN_KEY_STORAGE) || '' : ''
+    const stored = JSON.parse(window.sessionStorage.getItem(ADMIN_KEY_STORAGE) || 'null')
+    return !isPendingLogout() && stored?.sessionTag === getSessionTag() ? stored.key : ''
   } catch {
     return ''
   }
@@ -1269,25 +1452,42 @@ export function Admin() {
   const [config, setConfig] = React.useState(null)
   const [bannedInput, setBannedInput] = React.useState('')
   const [featuredInput, setFeaturedInput] = React.useState('')
-  const [rejectReason, setRejectReason] = React.useState('')
+  const [rejectReasons, setRejectReasons] = React.useState({})
+  const refreshId = React.useRef(0)
+  const adminSession = React.useRef(getSessionKey())
+  const adminKeySession = React.useRef(getSessionKey())
   const [offline, setOffline] = React.useState(false)
 
-  const adminHeaders = React.useMemo(
-    () => (adminKey ? { 'X-Admin-Key': adminKey } : {}),
-    [adminKey]
-  )
+  const adminRequest = React.useCallback((path, options = {}) => {
+    const headers = { ...options.headers }
+    if (adminKey && adminKeySession.current === getSessionKey()) headers['X-Admin-Key'] = adminKey
+    return apiRequest(path, { ...options, headers })
+  }, [adminKey])
 
-  const adminRequest = React.useCallback(
-    (path, options = {}) =>
-      apiRequest(path, {
-        ...options,
-        headers: { ...(options.headers || {}), ...adminHeaders },
-      }),
-    [adminHeaders]
-  )
+  const handleAdminError = React.useCallback((err, fallback) => {
+    setAdminHint('')
+    const denied = err?.status === 401 || err?.status === 403
+    if (denied || err?.offline) {
+      setUnlocked(false)
+      setOffline(Boolean(err?.offline))
+      setSubmissions([])
+      if (denied) setRejectReasons({})
+      setAdminError(denied
+        ? '需要管理员权限，请在上方填写 X-Admin-Key，或使用管理员账号登录。'
+        : '后端不可达，暂时无法查看或处理运营数据。恢复连接后请点击“保存并验证”重试。')
+      return
+    }
+    setAdminError(err?.message || fallback)
+  }, [])
 
   const refresh = React.useCallback(async () => {
+    const startSessionKey = getSessionKey()
+    const requestId = ++refreshId.current
     setAdminError('')
+    setAdminHint('')
+    setOffline(false)
+    setUnlocked(false)
+    if (isPendingLogout()) return false
     try {
       const [dashRes, subRes, repRes, cfgRes] = await Promise.all([
         adminRequest('/api/admin/dashboard'),
@@ -1295,6 +1495,7 @@ export function Admin() {
         adminRequest('/api/admin/reports', { query: { status: 'all' } }),
         adminRequest('/api/admin/config'),
       ])
+      if (requestId !== refreshId.current || getSessionKey() !== startSessionKey) return false
       setDashboard(dashRes)
       setSubmissions(Array.isArray(subRes?.items) ? subRes.items : [])
       setReports(Array.isArray(repRes?.items) ? repRes.items : [])
@@ -1302,73 +1503,130 @@ export function Admin() {
       setBannedInput((cfgRes?.config?.extraBannedWords || []).join('\n'))
       setFeaturedInput((cfgRes?.config?.featuredPersonaIds || []).join('\n'))
       setUnlocked(true)
-      setOffline(false)
+      return true
     } catch (err) {
-      if (err?.status === 403) {
-        setUnlocked(false)
-        setAdminError('需要管理员权限：请在下方填写 X-Admin-Key，或使用管理员账号登录。')
-      } else if (err?.offline) {
-        setOffline(true)
-        setAdminError('后端不可达：以下为只读演示数据，恢复连接后可继续处理审核与举报。')
-      } else {
-        setAdminError(err?.message || '加载失败，请稍后重试')
+      if (requestId === refreshId.current && getSessionKey() === startSessionKey) {
+        handleAdminError(err, '加载失败，请稍后重试')
       }
+      return false
     }
-  }, [adminRequest])
+  }, [adminRequest, handleAdminError])
 
   React.useEffect(() => {
-    refresh()
+    const onSessionChanged = () => {
+      const sessionKey = getSessionKey()
+      if (adminSession.current === sessionKey) return
+      adminSession.current = sessionKey
+      refreshId.current += 1
+      setUnlocked(false)
+      setDashboard(null)
+      setSubmissions([])
+      setReports([])
+      setConfig(null)
+      setRejectReasons({})
+      setBannedInput('')
+      setFeaturedInput('')
+      setAdminHint('')
+      setAdminError('')
+      setBusy(false)
+      setOffline(false)
+      setAdminKey('')
+      setAdminKeyInput('')
+      try {
+        window.sessionStorage.removeItem(ADMIN_KEY_STORAGE)
+      } catch {
+        // 浏览器可能禁用会话存储。
+      }
+      refresh()
+    }
+    const onBootstrap = event => {
+      if (event.detail?.sessionKey !== getSessionKey()) return
+      if (adminSession.current !== getSessionKey()) onSessionChanged()
+      else refresh()
+    }
+    const onStorage = event => {
+      if ([SESSION_TOKEN_KEY, PENDING_LOGOUT_KEY, null].includes(event.key)) onSessionChanged()
+    }
+    window.addEventListener(SESSION_CHANGED_EVENT, onSessionChanged)
+    window.addEventListener(API_BOOTSTRAP_EVENT, onBootstrap)
+    window.addEventListener('storage', onStorage)
+    if (adminSession.current !== getSessionKey()) onSessionChanged()
+    else refresh()
+    return () => {
+      refreshId.current += 1
+      window.removeEventListener(SESSION_CHANGED_EVENT, onSessionChanged)
+      window.removeEventListener(API_BOOTSTRAP_EVENT, onBootstrap)
+      window.removeEventListener('storage', onStorage)
+    }
   }, [refresh])
 
   const handleSaveKey = () => {
     const key = adminKeyInput.trim()
+    adminKeySession.current = getSessionKey()
     try {
-      window.sessionStorage.setItem(ADMIN_KEY_STORAGE, key)
+      window.sessionStorage.setItem(ADMIN_KEY_STORAGE, JSON.stringify({ key, sessionTag: getSessionTag() }))
     } catch {
       // ignore
     }
-    setAdminKey(key)
-    setAdminHint(key ? '管理员 Key 已保存到会话，正在验证…' : '已清除管理员 Key')
+    if (key === adminKey) refresh()
+    else {
+      setRejectReasons({})
+      setAdminKey(key)
+    }
   }
 
   const handleReview = async (personaId, decision) => {
+    const startSessionKey = getSessionKey()
     setBusy(true)
     setAdminError('')
+    setAdminHint('')
     try {
       await adminRequest(`/api/admin/submissions/${encodeURIComponent(personaId)}/review`, {
         method: 'POST',
-        body: { decision, reason: decision === 'reject' ? rejectReason.trim() : '' },
+        body: { decision, reason: decision === 'reject' ? (rejectReasons[personaId] || '').trim() : '' },
       })
-      setRejectReason('')
-      await refresh()
+      if (getSessionKey() !== startSessionKey) return
+      setRejectReasons(prev => {
+        const next = { ...prev }
+        delete next[personaId]
+        return next
+      })
+      if (!await refresh() || getSessionKey() !== startSessionKey) return
       setAdminHint(decision === 'approve' ? '已通过审核，角色立即进入广场。' : '已驳回该投稿。')
     } catch (err) {
-      setAdminError(err?.message || '审核操作失败')
+      if (getSessionKey() !== startSessionKey) return
+      handleAdminError(err, '审核操作失败')
     } finally {
-      setBusy(false)
+      if (getSessionKey() === startSessionKey) setBusy(false)
     }
   }
 
   const handleResolveReport = async (reportId, action) => {
+    const startSessionKey = getSessionKey()
     setBusy(true)
     setAdminError('')
+    setAdminHint('')
     try {
       await adminRequest(`/api/admin/reports/${encodeURIComponent(reportId)}/resolve`, {
         method: 'POST',
         body: { action, note: action === 'takedown' ? '举报核实后下架' : '举报核实后保留' },
       })
-      await refresh()
+      if (getSessionKey() !== startSessionKey) return
+      if (!await refresh() || getSessionKey() !== startSessionKey) return
       setAdminHint(action === 'takedown' ? '已下架被举报角色。' : '已保留该角色。')
     } catch (err) {
-      setAdminError(err?.message || '举报处理失败')
+      if (getSessionKey() !== startSessionKey) return
+      handleAdminError(err, '举报处理失败')
     } finally {
-      setBusy(false)
+      if (getSessionKey() === startSessionKey) setBusy(false)
     }
   }
 
   const handleSaveConfig = async () => {
+    const startSessionKey = getSessionKey()
     setBusy(true)
     setAdminError('')
+    setAdminHint('')
     try {
       const res = await adminRequest('/api/admin/config', {
         method: 'PUT',
@@ -1383,29 +1641,35 @@ export function Admin() {
             .filter(Boolean),
         },
       })
+      if (getSessionKey() !== startSessionKey) return
       setConfig(res?.config || config)
       setAdminHint('运营配置已保存并即时生效。')
     } catch (err) {
-      setAdminError(err?.message || '配置保存失败')
+      if (getSessionKey() !== startSessionKey) return
+      handleAdminError(err, '配置保存失败')
     } finally {
-      setBusy(false)
+      if (getSessionKey() === startSessionKey) setBusy(false)
     }
   }
 
   const handleToggleManualReview = async value => {
+    const startSessionKey = getSessionKey()
     setBusy(true)
     setAdminError('')
+    setAdminHint('')
     try {
       const res = await adminRequest('/api/admin/config', {
         method: 'PUT',
         body: { requireManualReview: Boolean(value) },
       })
+      if (getSessionKey() !== startSessionKey) return
       setConfig(res?.config || config)
       setAdminHint(value ? '已开启人工审核，投稿将进入待审核队列。' : '已关闭人工审核，合规投稿将直接上架。')
     } catch (err) {
-      setAdminError(err?.message || '配置保存失败')
+      if (getSessionKey() !== startSessionKey) return
+      handleAdminError(err, '配置保存失败')
     } finally {
-      setBusy(false)
+      if (getSessionKey() === startSessionKey) setBusy(false)
     }
   }
 
@@ -1434,7 +1698,8 @@ export function Admin() {
           type="button"
           data-testid="admin-verify-submit"
           onClick={handleSaveKey}
-          className="px-3.5 py-2 rounded-full text-[11px] font-bold text-white shrink-0"
+          disabled={busy}
+          className="px-3.5 py-2 rounded-full text-[11px] font-bold text-white shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
           style={{ background: '#080909' }}
         >
           保存并验证
@@ -1446,7 +1711,7 @@ export function Admin() {
               : 'bg-amber-50 text-amber-700 border border-amber-200/70'
           }`}
         >
-          {unlocked ? '已通过验证' : offline ? '离线（只读演示）' : '未验证'}
+          {unlocked ? '已通过验证' : offline ? '离线' : '未验证'}
         </span>
       </div>
 
@@ -1465,7 +1730,7 @@ export function Admin() {
         {tabs.map(t => <button key={t} onClick={() => setTab(t)} className={`chip ${tab === t ? 'active' : ''}`}>{t}</button>)}
       </div>
 
-      {tab === '数据看板' ? (
+      {!unlocked ? (adminError ? null : <p role="status">正在验证管理员权限…</p>) : tab === '数据看板' ? (
         <div className="space-y-4">
           <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
             {[
@@ -1549,27 +1814,31 @@ export function Admin() {
                     <button
                       type="button"
                       data-testid={`admin-reject-${s.id}`}
-                      disabled={busy || !rejectReason.trim()}
+                      disabled={busy || !(rejectReasons[s.id] || '').trim()}
                       onClick={() => handleReview(s.id, 'reject')}
                       className="chip !py-1.5 !text-xs disabled:opacity-40 disabled:cursor-not-allowed"
-                      title={rejectReason.trim() ? '驳回该投稿' : '请先在下方填写驳回原因'}
+                      title={(rejectReasons[s.id] || '').trim() ? '驳回该投稿' : '请先在下方填写驳回原因'}
                     >
                       驳回
                     </button>
+                    <label className="w-full text-[11px] font-bold text-obsidian/60">
+                      驳回原因（驳回时必填）
+                      <input
+                        data-testid={`admin-reason-${s.id}`}
+                        value={rejectReasons[s.id] || ''}
+                        onChange={e => {
+                          const value = e.target.value
+                          setRejectReasons(prev => ({ ...prev, [s.id]: value }))
+                        }}
+                        placeholder="如：年龄设定不合规 / 含导流内容"
+                        className="mt-1.5 w-full rounded-xl bg-surface border border-black/[0.08] px-3.5 py-2.5 text-xs text-obsidian outline-none focus:border-plum/50 placeholder:text-obsidian/35"
+                      />
+                    </label>
                   </>
                 )}
               </div>
             ))
           )}
-          <div className="p-4 border-t border-black/[0.06]">
-            <label className="text-[11px] font-bold text-obsidian/60">驳回原因（驳回时必填）</label>
-            <input
-              value={rejectReason}
-              onChange={e => setRejectReason(e.target.value)}
-              placeholder="如：年龄设定不合规 / 含导流内容"
-              className="mt-1.5 w-full rounded-xl bg-surface border border-black/[0.08] px-3.5 py-2.5 text-xs text-obsidian outline-none focus:border-plum/50 placeholder:text-obsidian/35"
-            />
-          </div>
         </div>
       ) : tab === '举报处理' ? (
         <div className="bg-white rounded-3xl border border-black/[0.06] overflow-hidden">

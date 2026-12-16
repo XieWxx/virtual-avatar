@@ -21,6 +21,8 @@ import {
 } from '../utils/workshopEngine'
 import {
   compressImageFileToDataUrl,
+  getPublishedPersonas,
+  getLocalOwnerId,
   savePublishedPersona,
   uploadCoverViaApi,
   publishPersonaViaApi,
@@ -33,6 +35,11 @@ import {
   suggestBondMetricsForConfig,
 } from '../utils/userBonds'
 
+import {
+  API_BOOTSTRAP_EVENT, getSessionKey, getSessionTag, PENDING_LOGOUT_KEY,
+  SESSION_CHANGED_EVENT, SESSION_TOKEN_KEY, USER_INFO_KEY,
+} from '../utils/apiClient'
+
 const SAMPLE_COVERS = [
   { label: '暖光系', src: '/holo-pack/assets/characters/mochi.png' },
   { label: '酷感系', src: '/holo-pack/assets/characters/blaze.png' },
@@ -41,6 +48,11 @@ const SAMPLE_COVERS = [
 ]
 
 export default function WorkshopPage() {
+  const editorOwnerRef = React.useRef(getLocalOwnerId() ?? getSessionTag())
+  const editorSessionRef = React.useRef(getSessionKey())
+  const editorTagRef = React.useRef(getSessionTag())
+  const editorRevision = React.useRef(0)
+  const renderedRevision = editorRevision.current
   const [playMode, setPlayMode] = React.useState('长期陪伴')
   const [playFlavor, setPlayFlavor] = React.useState(PLAY_FLAVORS['长期陪伴'][0].id)
   const [customFlavor, setCustomFlavor] = React.useState('')
@@ -149,6 +161,74 @@ export default function WorkshopPage() {
     setSaved(false)
     setPublishedId(null)
   }
+
+  const syncEditorSession = () => {
+    const session = getSessionKey()
+    const tag = getSessionTag()
+    const owner = getLocalOwnerId() ?? tag
+    const sameOwner = editorOwnerRef.current === owner ||
+      (tag !== 'guest' && (editorOwnerRef.current === tag || owner === tag))
+    const sameSession = tag === editorTagRef.current && sameOwner
+    // 若已确认身份的缓存暂时被清除，保留原归属供下一次确认比对。
+    if (!sameSession || owner !== tag) editorOwnerRef.current = owner
+    editorTagRef.current = tag
+    editorSessionRef.current = session
+    if (sameSession) return
+
+    editorRevision.current += 1
+    applyPreset('年下', '现代都市')
+    setPlayMode('长期陪伴')
+    setPlayFlavor(PLAY_FLAVORS['长期陪伴'][0].id)
+    setCustomFlavor('')
+    setWorldview('现代都市')
+    setCustomWorldviewName('')
+    setCustomWorldviewAncient(false)
+    setShowWorldviewDetailsEdit(false)
+    setCustomProps('')
+    setCustomLanguageRule('')
+    setSubScene(WORLDVIEW_DETAILS[0].subScenes[0])
+    setCustomSubScene('')
+    setShowCustomScale(false)
+    setCustomScaleNote('')
+    setGroupCount(5)
+    setOrientation(ORIENTATIONS[0])
+    setCast(DEFAULT_CAST)
+    setScenarioHook(DEFAULT_SCENARIO.hook)
+    setScenarioGoal(DEFAULT_SCENARIO.goal)
+    setCustomBondLabel('')
+    setCustomBondHint('')
+    setCustomBondInit(50)
+    setCoverImage('')
+    setAuthorName('我（工坊共创）')
+    setDraftText('')
+    setUploadingCover(false)
+    setUploadError('')
+    setCopied(false)
+    setPublishing(false)
+    setPublishStatus(null)
+    setPublishError('账号会话已切换，已重置工坊为当前会话默认态，避免旧账号草稿误存')
+  }
+
+  const canWriteEditor = () => {
+    syncEditorSession()
+    return renderedRevision === editorRevision.current && getSessionKey() === editorSessionRef.current
+  }
+
+  React.useEffect(() => {
+    const onStorage = event => {
+      if ([SESSION_TOKEN_KEY, PENDING_LOGOUT_KEY, USER_INFO_KEY, null].includes(event.key)) syncEditorSession()
+    }
+    window.addEventListener(SESSION_CHANGED_EVENT, syncEditorSession)
+    window.addEventListener(API_BOOTSTRAP_EVENT, syncEditorSession)
+    window.addEventListener('storage', onStorage)
+    syncEditorSession()
+    return () => {
+      window.removeEventListener(SESSION_CHANGED_EVENT, syncEditorSession)
+      window.removeEventListener(API_BOOTSTRAP_EVENT, syncEditorSession)
+      window.removeEventListener('storage', onStorage)
+    }
+    // 会话重置使用显式默认预设，独立于当前表单字段。
+  }, [])
 
   const handleScaleSelect = nextScale => {
     setScale(nextScale)
@@ -325,18 +405,21 @@ export default function WorkshopPage() {
 
   const handleCoverUpload = async e => {
     const file = e.target.files?.[0]
-    if (!file) return
+    if (!file || !canWriteEditor()) return
+    const startKey = getSessionKey()
+    const stillCurrent = () => startKey === getSessionKey() && canWriteEditor()
     setUploadError('')
     setUploadingCover(true)
     try {
       // 在线时上传到服务端（返回 /uploads/... 站内路径），离线时回退为本地 DataURL
       const url = await uploadCoverViaApi(file)
+      if (!stillCurrent()) return
       setCoverImage(url)
       setPublishedId(null)
     } catch (err) {
-      setUploadError(err?.message || '图片处理失败，请换一张图片试试')
+      if (stillCurrent()) setUploadError(err?.message || '图片处理失败，请换一张图片试试')
     } finally {
-      setUploadingCover(false)
+      if (stillCurrent()) setUploadingCover(false)
       e.target.value = ''
     }
   }
@@ -442,23 +525,36 @@ export default function WorkshopPage() {
     )
 
   const persistCurrentPersona = () => {
+    if (!canWriteEditor()) return null
     const persona = buildCurrentPersona()
-    savePublishedPersona(persona)
-    setPublishedId(persona.id)
-    return persona
+    const existing = getPublishedPersonas().find(item => item.id === persona.id)
+    const stored = existing?.auditStatus && existing.auditStatus !== 'local_only'
+      ? savePublishedPersona({ ...existing, ...persona, auditStatus: existing.auditStatus })
+      : savePublishedPersona({ ...persona, auditStatus: 'local_only' })
+    if (stored) setPublishedId(stored.id)
+    return stored
   }
 
   const saveCard = () => {
-    persistCurrentPersona()
-    setSaved(true)
+    if (!canWriteEditor()) return
+    setPublishError('')
     setPublishStatus(null)
-    setTimeout(() => setSaved(false), 2600)
+    if (!persistCurrentPersona()) {
+      setSaved(false)
+      setPublishError('无法写入本地草稿，请检查浏览器存储空间。')
+      return
+    }
+    setSaved(true)
+    setTimeout(() => { if (canWriteEditor()) setSaved(false) }, 2600)
   }
 
   /**
    * 发布到广场：在线时走服务端（机审 + 审核状态），离线时静默回退为本地保存。
    */
   const publishCard = async () => {
+    if (!canWriteEditor()) return
+    const startKey = getSessionKey()
+    const stillCurrent = () => canWriteEditor() && startKey === getSessionKey()
     setPublishError('')
     setPublishStatus(null)
     setPublishing(true)
@@ -467,6 +563,7 @@ export default function WorkshopPage() {
       const result = await publishPersonaViaApi(persona, {
         isEdit: Boolean(publishedId && String(publishedId).startsWith('user_')),
       })
+      if (!stillCurrent()) return
       setPublishedId(result.persona?.id || persona.id)
       if (result.offline) {
         setPublishStatus({
@@ -487,8 +584,9 @@ export default function WorkshopPage() {
         })
       }
       setSaved(true)
-      setTimeout(() => setSaved(false), 2600)
+      setTimeout(() => { if (canWriteEditor()) setSaved(false) }, 2600)
     } catch (err) {
+      if (!stillCurrent()) return
       const reasons = Array.isArray(err?.details) ? err.details : []
       const reasonText = reasons.length ? reasons.join('；') : err?.message || '发布失败，请稍后重试'
       setPublishError(
@@ -499,7 +597,7 @@ export default function WorkshopPage() {
             : `发布失败：${reasonText}`
       )
     } finally {
-      setPublishing(false)
+      if (canWriteEditor()) setPublishing(false)
     }
   }
 

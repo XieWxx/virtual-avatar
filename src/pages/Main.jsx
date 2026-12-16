@@ -5,8 +5,12 @@ import { AppShell, PageHead, CharAvatar, SectionTitle, SearchBar } from '../comp
 import { CHARACTERS, CATEGORIES, PLAY_MODES } from '../data'
 import {
   getPublishedPersonas,
-  getCharacterById,
-  getApiPersonaById,
+  findCharacterById,
+  fetchPersonaDetailFromApi,
+  personaRevision as getPersonaDeletionRevision,
+  PERSONA_DELETION_LEDGER_KEY,
+  API_PERSONAS_CACHE_KEY,
+  API_PERSONA_DETAIL_CACHE_KEY,
   getApiPersonaItems,
   reactPersonaViaApi,
   syncPersonasFromApi,
@@ -16,9 +20,14 @@ import {
   BONDS_UPDATED_EVENT,
   getEffectiveBondSchema,
   getUserBond,
+  syncBondFromApi,
   applySilentMcpTurn,
   deriveBondChemistry,
 } from '../utils/userBonds'
+import {
+  API_BOOTSTRAP_EVENT, SESSION_CHANGED_EVENT, SESSION_TOKEN_KEY, PENDING_LOGOUT_KEY,
+  USER_INFO_KEY, PUBLISHED_PERSONAS_KEY, LOCAL_DRAFT_PERSONAS_KEY, getSessionKey,
+} from '../utils/apiClient'
 import { HOLO_CARDS } from '../components/HoloCard'
 import { CHAR_ART_MAP } from '../utils/characterArt'
 import FormattedChatContent from '../components/FormattedChatContent'
@@ -171,6 +180,7 @@ function mergeApiCounts(character, apiItems) {
   if (!hit) return character
   return {
     ...character,
+    publishedAt: hit.publishedAt ?? character.publishedAt,
     uses: hit.usesCount ?? character.uses,
     likes: hit.likesCount ?? character.likes,
     likedByMe: Boolean(hit.likedByMe),
@@ -235,7 +245,7 @@ export function Home() {
         // 仅「已上架」的投稿进入公开广场；待审核 / 已驳回只对作者与运营可见
         .filter(p => !p.auditStatus || p.auditStatus === 'approved')
         .map(p => {
-          const api = getApiPersonaById(p.id)
+          const api = apiPersonas.find(item => item.id === p.id)
           return {
             id: p.id,
             charId: p.id,
@@ -248,8 +258,8 @@ export function Home() {
             category: p.category,
             uses: api?.usesCount ?? p.uses ?? 1,
             likes: api?.likesCount ?? p.likes ?? 1,
-            likedByMe: Boolean(api?.likedByMe),
-            savedByMe: Boolean(api?.savedByMe),
+            likedByMe: Boolean(api?.likedByMe ?? p.likedByMe),
+            savedByMe: Boolean(api?.savedByMe ?? p.savedByMe),
             identity: p.identity,
             callYou: p.callShort || p.callYou,
             surfaceShort: p.surfaceShort,
@@ -278,7 +288,7 @@ export function Home() {
         key => SQUARE_SEED_TO_HOLO[key] === card.id
       )
       const api = seedId ? apiPersonas.find(item => item.id === seedId) : null
-      if (!api) return card
+      if (!api) return { ...card, serverId: seedId }
       return {
         ...card,
         uses: api.usesCount ?? card.uses,
@@ -293,7 +303,7 @@ export function Home() {
 
     // 2) 后端审核通过的投稿（user_custom 且已上架）
     const approvedSubmissions = apiPersonas
-      .filter(item => item.sourceType === 'user_custom')
+      .filter(item => !item.isReactionStub && item.sourceType === 'user_custom' && (!item.auditStatus || item.auditStatus === 'approved'))
       .filter(item => !publishedPersonas.some(p => p.id === item.id))
       .map(item => ({
         id: item.id,
@@ -485,7 +495,7 @@ export function Home() {
                     <AppIcon name="good" size={18} className="text-plum" />本周最受欢迎
                   </span>
                 </SectionTitle>
-                <RankList />
+                <RankList apiItems={apiPersonas} />
               </div>
               <div className="bg-white rounded-3xl p-5 md:p-6 border border-black/[0.06]">
                 <SectionTitle action={<button onClick={() => setTab('square')} className="text-xs font-semibold text-plum hover:opacity-80">去广场看全部</button>}>
@@ -493,7 +503,7 @@ export function Home() {
                     <AppIcon name="calendar" size={18} className="text-plum" />今日新设定
                   </span>
                 </SectionTitle>
-                <RankList byNew />
+                <RankList byNew apiItems={apiPersonas} />
               </div>
             </div>
           </>
@@ -533,22 +543,42 @@ export function Home() {
   )
 }
 
+function useCardReactions(card) {
+  const id = card.serverId || card.charId || card.id
+  const [liked, setLiked] = React.useState(Boolean(card.likedByMe))
+  const [saved, setSaved] = React.useState(Boolean(card.savedByMe))
+  const [pending, setPending] = React.useState(false)
+  const pendingRef = React.useRef(false)
+
+  React.useEffect(() => {
+    setLiked(Boolean(card.likedByMe))
+    setSaved(Boolean(card.savedByMe))
+  }, [id, card.likedByMe, card.savedByMe])
+
+  const toggle = async (event, action) => {
+    event.stopPropagation()
+    if (pendingRef.current) return
+    pendingRef.current = true
+    setPending(true)
+    try {
+      const active = action === 'like' ? !liked : !saved
+      await reactPersonaViaApi(id, action, active, card)
+    } finally {
+      pendingRef.current = false
+      setPending(false)
+    }
+  }
+  return { liked, saved, pending, handleLike: e => toggle(e, 'like'), handleSave: e => toggle(e, 'save') }
+}
+
 function CharacterCard({ c, idx = 0 }) {
   const [flipped, setFlipped] = React.useState(false)
-  const [liked, setLiked] = React.useState(() => Boolean(c?.likedByMe))
+  const { liked, pending, handleLike } = useCardReactions(c)
   const nav = useNavigate()
   const artSrc = CHAR_ART_MAP[c.id]
   const aspectClass = OFFICIAL_COVER_ASPECTS[c.id] || 'aspect-[3/4]'
   const showContrast = idx % 2 === 0 || c.playMode !== '短期剧本'
   const relationDesc = c.relationLine.includes('·') ? c.relationLine.split('·').slice(1).join('·').trim() : c.relationLine
-
-  const handleLike = async e => {
-    e.stopPropagation()
-    const next = !liked
-    setLiked(next)
-    // 同步到服务端（失败时静默回退到本地状态）
-    await reactPersonaViaApi(c.id, 'like', next)
-  }
 
   return (
     <div style={{ perspective: '1200px' }}>
@@ -686,6 +716,7 @@ function CharacterCard({ c, idx = 0 }) {
               </div>
               <button
                 type="button"
+                disabled={pending}
                 onClick={handleLike}
                 className={`inline-flex items-center gap-1 text-[11px] font-semibold shrink-0 transition ${
                   liked ? 'text-plum' : 'text-obsidian/50 hover:text-obsidian'
@@ -693,7 +724,7 @@ function CharacterCard({ c, idx = 0 }) {
                 aria-label="点赞"
               >
                 <AppIcon name="good" size={13} />
-                <span>{c.likes + (liked ? 1 : 0)}</span>
+                <span>{c.likes}</span>
               </button>
             </div>
           </div>
@@ -800,26 +831,11 @@ function CharacterCard({ c, idx = 0 }) {
 
 function SquareNoteCard({ card, idx, onOpen }) {
   const [flipped, setFlipped] = React.useState(false)
-  const [liked, setLiked] = React.useState(() => Boolean(card?.likedByMe))
-  const [saved, setSaved] = React.useState(() => Boolean(card?.savedByMe))
+  const { liked, pending, handleLike, saved, handleSave } = useCardReactions(card)
   const aspectClass = SQUARE_COVER_ASPECTS[idx % SQUARE_COVER_ASPECTS.length]
   const author = SQUARE_AUTHORS[idx % SQUARE_AUTHORS.length]
   const authorDisplayName = card.authorName || author.name
   const cleanQuote = (card.quote || '').replace(/[“”]/g, '')
-
-  const handleLike = async e => {
-    e.stopPropagation()
-    const next = !liked
-    setLiked(next)
-    await reactPersonaViaApi(card.charId || card.id, 'like', next)
-  }
-
-  const handleSave = async e => {
-    e.stopPropagation()
-    const next = !saved
-    setSaved(next)
-    await reactPersonaViaApi(card.charId || card.id, 'save', next)
-  }
 
   return (
     <div style={{ perspective: '1200px' }}>
@@ -914,6 +930,7 @@ function SquareNoteCard({ card, idx, onOpen }) {
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
+                  disabled={pending}
                   onClick={handleSave}
                   className={`transition ${saved ? 'text-plum' : 'text-obsidian/40 hover:text-obsidian'}`}
                   aria-label="收藏"
@@ -922,6 +939,7 @@ function SquareNoteCard({ card, idx, onOpen }) {
                 </button>
                 <button
                   type="button"
+                  disabled={pending}
                   onClick={handleLike}
                   className={`inline-flex items-center gap-0.5 text-[11px] font-semibold transition ${
                     liked ? 'text-plum' : 'text-obsidian/50 hover:text-obsidian'
@@ -929,7 +947,7 @@ function SquareNoteCard({ card, idx, onOpen }) {
                   aria-label="点赞"
                 >
                   <AppIcon name="good" size={13} />
-                  <span>{card.likes + (liked ? 1 : 0)}</span>
+                  <span>{card.likes}</span>
                 </button>
               </div>
             </div>
@@ -1019,33 +1037,34 @@ function SquareNoteCard({ card, idx, onOpen }) {
   )
 }
 
-function RankList({ byNew }) {
-  const [apiItems, setApiItems] = React.useState(() => getApiPersonaItems())
-
-  // 挂载时拉取服务端数据，并在角色列表更新时刷新计数
-  React.useEffect(() => {
-    let cancelled = false
-    const refresh = () => setApiItems(getApiPersonaItems())
-    syncPersonasFromApi()
-      .then(() => {
-        if (!cancelled) refresh()
-      })
-      .catch(() => {})
-    window.addEventListener(PERSONAS_UPDATED_EVENT, refresh)
-    return () => {
-      cancelled = true
-      window.removeEventListener(PERSONAS_UPDATED_EVENT, refresh)
-    }
-  }, [])
-
-  // 榜单优先使用服务端热度 / 最新数据，离线时回退到内置基线
+function RankList({ byNew, apiItems }) {
   const list = React.useMemo(() => {
-    const base = byNew ? [...CHARACTERS].reverse() : [...CHARACTERS].sort((a, b) => b.uses - a.uses)
-    return base.map(c => {
-      const hit = apiItems.find(item => item.id === c.id)
-      if (!hit) return c
-      return { ...c, uses: hit.usesCount ?? c.uses, likes: hit.likesCount ?? c.likes }
-    })
+    const merged = new Map(CHARACTERS.map(c => [c.id, c]))
+    for (const item of apiItems) {
+      if (item.isReactionStub) {
+        const existing = merged.get(item.id)
+        if (existing) {
+          merged.set(item.id, {
+            ...existing,
+            likesCount: item.likesCount ?? existing.likesCount,
+            savesCount: item.savesCount ?? existing.savesCount,
+            likedByMe: item.likedByMe ?? existing.likedByMe,
+            savedByMe: item.savedByMe ?? existing.savedByMe,
+          })
+        }
+        continue
+      }
+      if ((!item.name && !merged.has(item.id)) || (item.auditStatus && item.auditStatus !== 'approved')) continue
+      merged.set(item.id, { ...merged.get(item.id), ...item })
+    }
+    const cards = Array.from(merged.values(), c => ({
+      ...c,
+      uses: c.usesCount ?? c.uses ?? 0,
+      likes: c.likesCount ?? c.likes ?? 0,
+      timestamp: Date.parse(c.publishedAt) || 0,
+    }))
+    if (byNew) return cards.reverse().sort((a, b) => b.timestamp - a.timestamp)
+    return cards.sort((a, b) => b.uses - a.uses || b.likes - a.likes)
   }, [byNew, apiItems])
 
   return (
@@ -1070,9 +1089,106 @@ function RankList({ byNew }) {
 }
 
 /* ---------------- 测试聊天框（前端假对话演示） ---------------- */
+const CHAT_PERSONA_STORAGE_KEYS = [
+  SESSION_TOKEN_KEY, PENDING_LOGOUT_KEY, USER_INFO_KEY, PERSONA_DELETION_LEDGER_KEY,
+  API_PERSONAS_CACHE_KEY, API_PERSONA_DETAIL_CACHE_KEY, PUBLISHED_PERSONAS_KEY, LOCAL_DRAFT_PERSONAS_KEY, null,
+]
+
 export function Chat() {
   const { id } = useParams()
-  const c = React.useMemo(() => getCharacterById(id), [id])
+  const [sessionKey, setSessionKey] = React.useState(getSessionKey)
+  const [personaRevision, setPersonaRevision] = React.useState(0)
+  const [bootstrapRevision, setBootstrapRevision] = React.useState(0)
+  const [loading, setLoading] = React.useState(true)
+  const turnEpochRef = React.useRef(0)
+  const cancelChatRef = React.useRef(null)
+  const c = sessionKey === getSessionKey() ? findCharacterById(id) : null
+  const turnEpoch = turnEpochRef.current
+  const deletionRevision = getPersonaDeletionRevision(id)
+  const isLive = React.useCallback(() => turnEpochRef.current === turnEpoch && getSessionKey() === sessionKey &&
+    getPersonaDeletionRevision(id) === deletionRevision && Boolean(findCharacterById(id)),
+  [id, sessionKey, turnEpoch, deletionRevision])
+
+  React.useLayoutEffect(() => {
+    let lastKey = sessionKey
+    let lastDeletionRevision = deletionRevision
+    let wasVisible = Boolean(c)
+    const refresh = () => {
+      const nextKey = getSessionKey()
+      const nextRevision = getPersonaDeletionRevision(id)
+      const visible = Boolean(findCharacterById(id))
+      if (nextKey !== lastKey || nextRevision !== lastDeletionRevision || (wasVisible && !visible)) {
+        turnEpochRef.current += 1
+        cancelChatRef.current?.()
+        setLoading(false)
+      }
+      lastKey = nextKey
+      lastDeletionRevision = nextRevision
+      wasVisible = visible
+      setSessionKey(nextKey)
+      setPersonaRevision(value => value + 1)
+    }
+    const onBootstrap = event => {
+      if (event.detail?.sessionKey !== getSessionKey()) return
+      refresh()
+      setBootstrapRevision(value => value + 1)
+    }
+    const onStorage = event => {
+      if (CHAT_PERSONA_STORAGE_KEYS.includes(event.key) || event.key?.startsWith(`${USER_INFO_KEY}:`)) refresh()
+    }
+    window.addEventListener(PERSONAS_UPDATED_EVENT, refresh)
+    window.addEventListener(SESSION_CHANGED_EVENT, refresh)
+    window.addEventListener(API_BOOTSTRAP_EVENT, onBootstrap)
+    window.addEventListener('storage', onStorage)
+    refresh()
+    return () => {
+      turnEpochRef.current += 1
+      cancelChatRef.current?.()
+      window.removeEventListener(PERSONAS_UPDATED_EVENT, refresh)
+      window.removeEventListener(SESSION_CHANGED_EVENT, refresh)
+      window.removeEventListener(API_BOOTSTRAP_EVENT, onBootstrap)
+      window.removeEventListener('storage', onStorage)
+    }
+  }, [id])
+
+  React.useEffect(() => {
+    if (sessionKey !== getSessionKey()) return
+    const epoch = turnEpochRef.current
+    const revision = getPersonaDeletionRevision(id)
+    const initiallyVisible = Boolean(findCharacterById(id))
+    let active = true
+    const canLoad = () => active && turnEpochRef.current === epoch && getSessionKey() === sessionKey &&
+      getPersonaDeletionRevision(id) === revision && (!initiallyVisible || Boolean(findCharacterById(id)))
+    setLoading(!initiallyVisible)
+    fetchPersonaDetailFromApi(id, canLoad).finally(() => {
+      if (!canLoad()) return
+      setLoading(false)
+      setPersonaRevision(value => value + 1)
+    })
+    return () => { active = false }
+  }, [id, sessionKey, bootstrapRevision])
+
+  if (!c) {
+    return (
+      <AppShell>
+        <div className="max-w-2xl mx-auto pt-2" data-testid="chat-unavailable">
+          <PageHead title="试聊演示" back="/app" />
+          <div className="rounded-3xl bg-white p-6 shadow-sm">
+            <p>{loading ? '正在加载角色…' : '角色不可访问，可能已下架或当前账号没有查看权限。'}</p>
+            <Link className="mt-4 inline-block underline" to="/app">返回首页</Link>
+          </div>
+        </div>
+      </AppShell>
+    )
+  }
+
+  return (
+    <ChatConversation key={JSON.stringify([id, turnEpoch, deletionRevision])}
+      c={c} isLive={isLive} cancelChatRef={cancelChatRef} personaRevision={personaRevision} />
+  )
+}
+
+function ChatConversation({ c, isLive, cancelChatRef, personaRevision }) {
   const initialMsgs = React.useMemo(
     () => [
       { role: 'ai', text: c.positions?.[0]?.opening || c.positions?.[1]?.opening || c.catch },
@@ -1109,33 +1225,48 @@ export function Chat() {
   const currentAct = acts[storyIndex] || null
   const isLastAct = storyIndex >= acts.length - 1
 
-  React.useEffect(() => {
-    setMsgs(initialMsgs)
-    setReplyIdx(0)
-    setShowBriefing(false)
-    setShowBondDrawer(false)
-    setActiveMember(c.groupCast?.[0]?.name || '')
-    setInput('')
-    setTimeSettings(getTimeSettings())
-    setUnreadCount(getInbox(c.id).length)
-    setStoryState(getAutoStoryState(c.id))
-    setAgentConnected(isAgentConnected())
-    setShowAgentGuide(false)
-    setShortHint('')
-    setCopiedShort(false)
-    greetingDoneRef.current = false
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id])
+  const timersRef = React.useRef(new Set())
+  const cancelTimers = React.useCallback(() => {
+    for (const timer of timersRef.current) clearTimeout(timer)
+    timersRef.current.clear()
+  }, [])
+  React.useLayoutEffect(() => {
+    const refresh = () => { if (isLive()) setTick(t => t + 1) }
+    const interval = setInterval(refresh, 15000)
+    const cancelChat = () => {
+      clearInterval(interval)
+      cancelTimers()
+    }
+    cancelChatRef.current = cancelChat
+    window.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      cancelChat()
+      if (cancelChatRef.current === cancelChat) cancelChatRef.current = null
+      window.removeEventListener('focus', refresh)
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }, [cancelChatRef, cancelTimers, isLive])
+
+  const schedule = (callback, delay) => {
+    if (!isLive()) return
+    const timer = setTimeout(() => {
+      timersRef.current.delete(timer)
+      if (isLive()) callback()
+    }, delay)
+    timersRef.current.add(timer)
+  }
 
   React.useEffect(() => {
-    const syncBonds = () => setBondRevision(v => v + 1)
+    const syncBonds = () => { if (isLive()) setBondRevision(v => v + 1) }
     const syncWorld = () => {
+      if (!isLive()) return
       setTimeSettings(getTimeSettings())
       setUnreadCount(getInbox(c.id).length)
       setTick(t => t + 1)
     }
-    const syncStory = () => setStoryState(getAutoStoryState(c.id))
-    const syncAgent = () => setAgentConnected(isAgentConnected())
+    const syncStory = () => { if (isLive()) setStoryState(getAutoStoryState(c.id)) }
+    const syncAgent = () => { if (isLive()) setAgentConnected(isAgentConnected()) }
     window.addEventListener(BONDS_UPDATED_EVENT, syncBonds)
     window.addEventListener(WORLD_CLOCK_EVENT, syncWorld)
     window.addEventListener(AUTO_STORY_EVENT, syncStory)
@@ -1156,26 +1287,15 @@ export function Chat() {
     }
   }, [c.id])
 
-  // 真实时间 / 模拟时间持续流动：定时与窗口重新聚焦时刷新世界状态
-  React.useEffect(() => {
-    const timer = setInterval(() => setTick(t => t + 1), 15000)
-    const refresh = () => setTick(t => t + 1)
-    window.addEventListener('focus', refresh)
-    document.addEventListener('visibilitychange', refresh)
-    return () => {
-      clearInterval(timer)
-      window.removeEventListener('focus', refresh)
-      document.removeEventListener('visibilitychange', refresh)
-    }
-  }, [])
-
   // 挂载时同步服务端状态：主线进度 / 世界时钟 / Agent 接入状态
   React.useEffect(() => {
     let cancelled = false
+    const canSync = () => !cancelled && isLive()
+    if (!canSync()) return
     const safe = p =>
       Promise.resolve(p)
         .then(() => {
-          if (cancelled) return
+          if (!canSync()) return
           setTimeSettings(getTimeSettings())
           setUnreadCount(getInbox(c.id).length)
           setStoryState(getAutoStoryState(c.id))
@@ -1185,9 +1305,10 @@ export function Chat() {
           // 离线时保持本地状态
         })
 
-    safe(syncAutoStoryFromApi(c.id))
-    safe(syncWorldClockFromApi())
-    safe(syncAgentStatusFromApi())
+    safe(syncAutoStoryFromApi(c.id, canSync))
+    safe(syncWorldClockFromApi(canSync))
+    safe(syncAgentStatusFromApi(canSync))
+    safe(syncBondFromApi(c.id, canSync))
     return () => {
       cancelled = true
     }
@@ -1202,10 +1323,10 @@ export function Chat() {
 
   // 到醒来时间 / 重新打开聊天 / 关闭时间沉浸检测到有未读：先输出一条「刚醒看完消息」的合并回复，再清空未读
   React.useEffect(() => {
-    if (!worldState.canReply) return
+    if (!isLive() || !worldState.canReply) return
     const pending = getInbox(c.id)
     if (pending.length === 0) return
-    clearInbox(c.id)
+    clearInbox(c.id, isLive)
     setUnreadCount(0)
     const wakeReply = buildWakeUpReply(c, pending)
     setMsgs(m => {
@@ -1225,7 +1346,7 @@ export function Chat() {
 
   // 醒来且没有未读、用户还没说话：给一条角色主动问候（醒后 60 分钟内 / 模拟跳到醒来时）
   React.useEffect(() => {
-    if (greetingDoneRef.current) return
+    if (!isLive() || greetingDoneRef.current) return
     if (!worldState.awake || worldState.alwaysOnline) return
     if (!worldState.canReply || unreadCount > 0) return
     const since = worldState.minutesSinceWake
@@ -1244,7 +1365,7 @@ export function Chat() {
   }, [msgs, showAgentGuide, showBondDrawer, showBriefing])
 
   const bondSchema = React.useMemo(() => getEffectiveBondSchema(c), [c])
-  const bond = React.useMemo(() => getUserBond(c), [c, bondRevision])
+  const bond = React.useMemo(() => isLive() ? getUserBond(c) : null, [c, bondRevision, personaRevision])
   const activeBondValues = React.useMemo(() => {
     if (c.groupCast?.length > 0 && activeMember && bond?.memberMetrics?.[activeMember]) {
       return bond.memberMetrics[activeMember]
@@ -1266,12 +1387,12 @@ export function Chat() {
 
   const sendText = text => {
     const u = text.trim()
-    if (!u) return
+    if (!u || !isLive()) return
     const liveSettings = getTimeSettings()
     const liveState = getWorldState(c, getEffectiveNow(), { immersive: liveSettings.immersive })
     if (!liveState.canReply) {
       // 角色睡着了（且时间沉浸开启）：显示用户气泡并写入未读 inbox（按角色隔离、带时间戳），不产生 AI 回复
-      const inbox = addInboxMessage(c.id, u)
+      const inbox = addInboxMessage(c.id, u, isLive)
       setUnreadCount(inbox.length)
       setMsgs(m => [...m, { role: 'user', text: u, delivery: 'offline', at: Date.now() }])
       return
@@ -1279,18 +1400,21 @@ export function Chat() {
     const nextReply = demoReplies[replyIdx % demoReplies.length]
     setReplyIdx(i => i + 1)
     // 聊天正文保持绝对纯净，仅在后台静默触发外部 MCP 读写（get_persona_state -> update_bond_metrics）
-    applySilentMcpTurn(c, { userText: u, memberName: activeMember })
+    if (!isLive()) return
+    applySilentMcpTurn(c, { userText: u, memberName: activeMember, isLive })
+    if (!isLive()) return
     setMsgs(m => [...m, { role: 'user', text: u }])
     const liveStory = getAutoStoryState(c.id)
-    setTimeout(() => {
+    schedule(() => {
       setMsgs(m => [...m, { role: 'ai', text: nextReply }])
       if (liveStory.enabled) {
-        const res = recordEffectiveTurn(c.id, acts)
+        const res = recordEffectiveTurn(c.id, acts, isLive)
+        if (!isLive()) return
         setStoryState(res.state)
         if (res.advanced) {
           const nextAct = acts[res.state.actIndex]
           if (nextAct) {
-            setTimeout(() => {
+            schedule(() => {
               setMsgs(m => [
                 ...m,
                 {
@@ -1314,8 +1438,9 @@ export function Chat() {
   }
 
   const handleToggleAutoStory = () => {
+    if (!isLive()) return
     const nextEnabled = !storyState.enabled
-    const nextState = setAutoStoryEnabled(c.id, nextEnabled)
+    const nextState = setAutoStoryEnabled(c.id, nextEnabled, isLive)
     setStoryState(nextState)
     const idx = Math.min(nextState.actIndex, Math.max(0, acts.length - 1))
     const act = acts[idx]
@@ -1332,7 +1457,8 @@ export function Chat() {
   }
 
   const handleManualAdvance = () => {
-    const res = advanceActManually(c.id, acts)
+    if (!isLive()) return
+    const res = advanceActManually(c.id, acts, isLive)
     setStoryState(res.state)
     if (res.advanced) {
       const act = acts[res.state.actIndex]
@@ -1350,7 +1476,8 @@ export function Chat() {
   }
 
   const handleRestartStory = () => {
-    const next = restartAutoStory(c.id)
+    if (!isLive()) return
+    const next = restartAutoStory(c.id, isLive)
     setStoryState(next)
     const act = acts[0]
     if (act) {
@@ -1364,6 +1491,7 @@ export function Chat() {
   }, [agentConnected])
 
   const handleCopyShortCommand = async () => {
+    if (!isLive()) return
     if (!agentConnected) {
       setShortHint('还没接入 Agent：先点右侧「首次接入引导」，完成 ① 复制接入配置 → ② 模拟 Agent 已连接（原型演示），解锁后才能复制短指令。')
       setShowAgentGuide(true)
@@ -1377,6 +1505,7 @@ export function Chat() {
     } catch {
       ok = false
     }
+    if (!isLive()) return
     if (!ok) {
       // 复制失败：不显示「已复制」，改为引导手动复制
       setCopiedShort(false)
@@ -1385,7 +1514,7 @@ export function Chat() {
     }
     setCopiedShort(true)
     setShortHint('')
-    setTimeout(() => setCopiedShort(false), 1800)
+    schedule(() => setCopiedShort(false), 1800)
   }
 
   const briefing = React.useMemo(() => {

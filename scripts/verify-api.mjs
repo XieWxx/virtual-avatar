@@ -15,13 +15,13 @@
 
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { createApp } from '../server/index.js'
 import { loadConfig } from '../server/config.js'
 import { seed } from '../server/db/seed.js'
+import { emit, subscriberCount } from '../server/services/mcpEvents.js'
 import { getWorldState } from '../server/services/worldClock.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -299,15 +299,20 @@ async function test3_moderationAndShortCode(api) {
   })
 
   await check('管理员审核通过后：公开广场与短码反查立即返回 200', async () => {
+    const before = await api.get('/api/personas?sort=id')
+    assert.equal(before.status, 200)
+    assert.ok(before.body.catalogVersion)
     const review = await api.post(`/api/admin/submissions/${pendingId}/review`, {
       decision: 'approve',
     }, { headers: { 'X-Admin-Key': ADMIN_KEY } })
     assert.equal(review.status, 200, `期望 200，实际 ${review.status}：${review.text}`)
     assert.equal(review.body.auditStatus, 'approved')
 
-    const list = await api.get('/api/personas?tab=square&limit=100')
+    const list = await api.get('/api/personas?sort=id&limit=100')
     const items = list.body.items || list.body.data?.items
     assert.ok(items.some((i) => i.id === pendingId), '过审后应出现在公开广场')
+    assert.ok(list.body.catalogVersion)
+    assert.notEqual(list.body.catalogVersion, before.body.catalogVersion)
 
     const lookup = await api.get(`/api/short-codes/${pendingCode}`)
     assert.equal(lookup.status, 200, `期望 200，实际 ${lookup.status}`)
@@ -699,12 +704,19 @@ async function test7_reportAndTakedown(api) {
     assert.equal(afterCount, beforeCount + 1, `待处理举报数期望 ${beforeCount + 1}，实际 ${afterCount}`)
 
     // 处理刚创建的那条（takedown）
+    const beforeCatalog = await api.get('/api/personas?sort=id')
+    assert.equal(beforeCatalog.status, 200)
+    assert.ok(beforeCatalog.body.catalogVersion)
     const resolve = await api.post(`/api/admin/reports/${created.body.reportId}/resolve`, {
       action: 'takedown',
       note: '验收测试下架',
     }, { headers: { 'X-Admin-Key': ADMIN_KEY } })
     assert.equal(resolve.status, 200, `期望 200，实际 ${resolve.status}：${resolve.text}`)
     assert.equal(resolve.body.report?.status, 'resolved_takedown')
+    const afterCatalog = await api.get('/api/personas?sort=id')
+    assert.equal(afterCatalog.status, 200)
+    assert.ok(afterCatalog.body.catalogVersion)
+    assert.notEqual(afterCatalog.body.catalogVersion, beforeCatalog.body.catalogVersion)
   })
 
   await check('下架后人设立即从 /api/personas 与 /api/short-codes 消失', async () => {
@@ -760,6 +772,25 @@ async function test8_regressions(api) {
     assert.ok(state.activity, '应返回活动描述')
   })
 
+  await check('目录游标版本在点赞、收藏和领用后保持稳定', async () => {
+    const first = await api.get('/api/personas?sort=id&limit=1')
+    assert.equal(first.status, 200)
+    assert.ok(first.body.catalogVersion)
+    let card = (await api.get('/api/personas/c1')).body.persona
+    for (const [action, count] of [['like', 'likesCount'], ['save', 'savesCount'], ['use', 'usesCount']]) {
+      const active = action === 'like' ? !card.likedByMe : action === 'save' ? !card.savedByMe : true
+      const reaction = await api.post('/api/personas/c1/react', { action, active })
+      assert.equal(reaction.status, 200)
+      const next = (await api.get('/api/personas/c1')).body.persona
+      assert.equal(next[count], card[count] + (active ? 1 : -1))
+      card = next
+      const page = await api.get(`/api/personas?sort=id&limit=1&afterId=${encodeURIComponent(first.body.items[0].id)}`)
+      assert.equal(page.status, 200)
+      assert.equal(page.body.total, first.body.total)
+      assert.equal(page.body.catalogVersion, first.body.catalogVersion, action)
+    }
+  })
+
   await check('GET /api/personas/:id 返回 likedByMe / savedByMe 且 PUT 可清除 isCustomCover', async () => {
     const email = `reg_${Date.now()}@guanwo.test`
     const code = (await api.post('/api/auth/email-code', { email, purpose: 'register' })).body.devCode
@@ -794,26 +825,44 @@ async function test8_regressions(api) {
     assert.equal(updRes.body.persona.isCustomCover, false, 'PUT 显式传 false 后应清回 false')
   })
 
-  await check('验证码登录与重置密码连续错误 5 次后触发 429 锁定', async () => {
+  await check('注册、验证码登录与重置密码连续错误 5 次后触发 429 锁定', async () => {
+    // 隔离其他用例的 IP 配额，三种用途共用同一测试 IP。
+    const opts = { headers: { 'X-Forwarded-For': '192.0.2.8' } }
     const email = `lock_${Date.now()}@guanwo.test`
-    const regCode = (await api.post('/api/auth/email-code', { email, purpose: 'register' })).body.devCode
-    await api.post('/api/auth/register', { email, code: regCode, password: 'VerifyPass!2026' })
+    const password = 'VerifyPass!2026'
 
-    await api.post('/api/auth/email-code', { email, purpose: 'login' })
-    for (let i = 0; i < 5; i++) {
-      const bad = await api.post('/api/auth/login', { email, code: '000000' })
-      assert.equal(bad.status, 401)
+    async function sendCode(email, purpose) {
+      const res = await api.post('/api/auth/email-code', { email, purpose }, opts)
+      assert.equal(res.status, 200, `${purpose} 发码失败：${res.text}`)
+      assert.match(res.body.devCode, /^\d{6}$/)
+      return res.body.devCode
     }
-    const lockedLogin = await api.post('/api/auth/login', { email, code: '000000' })
-    assert.equal(lockedLogin.status, 429, `第 6 次验证码登录应返回 429，实际 ${lockedLogin.status}`)
 
-    await api.post('/api/auth/email-code', { email, purpose: 'reset_password' })
-    for (let i = 0; i < 5; i++) {
-      const bad = await api.post('/api/auth/reset-password', { email, code: '000000', newPassword: 'NewPassword!2026' })
-      assert.equal(bad.status, 401)
+    async function checkLock(path, body, code) {
+      const wrongCode = code === '000000' ? '000001' : '000000'
+      for (let i = 1; i <= 5; i++) {
+        const bad = await api.post(path, { ...body, code: wrongCode }, opts)
+        assert.equal(bad.status, 401, `${path} 第 ${i} 次错误：${bad.text}`)
+      }
+      // 锁定后即使提交正确验证码也应拒绝，并排除 IP 限流造成的假阳性。
+      const locked = await api.post(path, { ...body, code }, opts)
+      assert.equal(locked.status, 429, `${path} 第 6 次应锁定：${locked.text}`)
+      assert.equal(locked.body.error.message, '验证码错误次数过多，请重新获取验证码')
     }
-    const lockedReset = await api.post('/api/auth/reset-password', { email, code: '000000', newPassword: 'NewPassword!2026' })
-    assert.equal(lockedReset.status, 429, `第 6 次重置密码应返回 429，实际 ${lockedReset.status}`)
+
+    const regEmail = `reg_${email}`
+    const regCode = await sendCode(regEmail, 'register')
+    await checkLock('/api/auth/register', { email: regEmail, password }, regCode)
+
+    const code = await sendCode(email, 'register')
+    const reg = await api.post('/api/auth/register', { email, code, password }, opts)
+    assert.equal(reg.status, 201)
+    const loginCode = await sendCode(email, 'login')
+    const repeat = await api.post('/api/auth/email-code', { email, purpose: 'login' }, opts)
+    assert.equal(repeat.status, 429, '同邮箱同用途 60 秒内重复发码应受限')
+    await checkLock('/api/auth/login', { email }, loginCode)
+    const resetCode = await sendCode(email, 'reset_password')
+    await checkLock('/api/auth/reset-password', { email, newPassword: 'NewPassword!2026' }, resetCode)
   })
 
   await check('畸形 URL 编码与 Cookie 不触发 500', async () => {
@@ -824,12 +873,142 @@ async function test8_regressions(api) {
   })
 }
 
+async function testP1SessionIsolation(api, app, baseUrl, accounts, personaId) {
+  section('终审回归 · 角色互动、身份回填与 MCP 会话隔离')
+  const headers = { 'X-Session-Token': accounts.sessionToken }
+  const me = await api.get('/api/me', { headers })
+  const userId = me.body.user?.id
+
+  await check('显式会话的 /api/me 与 /api/bootstrap 返回同一个账号 ID', async () => {
+    assert.equal(me.status, 200)
+    assert.match(userId, /^u_/)
+    const bootstrap = await api.get('/api/bootstrap', { headers })
+    assert.equal(bootstrap.status, 200)
+    assert.equal(bootstrap.body.user.id, userId)
+    assert.equal(bootstrap.body.user.mcpUserKey, accounts.userKey)
+  })
+
+  await check('未上架角色互动按作者、管理员和审核状态返回 404 / 403', async () => {
+    const original = app.db.get('SELECT author_user_id, audit_status, uses_count FROM personas WHERE id = ?', personaId)
+    assert.ok(original)
+    const admin = await api.post('/api/auth/login', {
+      email: 'admin@guanwo.local',
+      password: app.config.adminSeedPassword,
+    })
+    assert.equal(admin.status, 200, admin.text)
+    const adminToken = admin.body.sessionToken
+    const react = (action, opts) => api.post(`/api/personas/${personaId}/react`, { action }, opts)
+    try {
+      for (const status of ['pending_review', 'rejected', 'takedown']) {
+        app.db.run('UPDATE personas SET audit_status = ?, author_user_id = ? WHERE id = ?', status, userId, personaId)
+        for (const action of ['like', 'save', 'use']) {
+          assert.equal((await react(action)).status, 404, `${status} / ${action} / 访客`)
+          const expected = status === 'pending_review' && action === 'use' ? 200 : 403
+          assert.equal((await react(action, { headers })).status, expected, `${status} / ${action} / 作者`)
+          assert.equal((await react(action, { token: adminToken })).status, expected, `${status} / ${action} / 管理员`)
+        }
+      }
+      const counts = app.db.get('SELECT uses_count, likes_count, saves_count FROM personas WHERE id = ?', personaId)
+      assert.equal(counts.uses_count, original.uses_count + 2)
+      assert.equal(counts.likes_count, 0)
+      assert.equal(counts.saves_count, 0)
+    } finally {
+      app.db.run('UPDATE personas SET audit_status = ?, author_user_id = ?, uses_count = ? WHERE id = ?',
+        original.audit_status, original.author_user_id, original.uses_count, personaId)
+    }
+  })
+
+  const cookie = `gw_session=${encodeURIComponent(accounts.sessionToken)}`
+  await check('X-Session-Cleared 忽略旧 Cookie，显式令牌仍有效', async () => {
+    const cleared = { Cookie: cookie, 'X-Session-Cleared': '1' }
+    assert.equal((await api.get('/api/me', { headers: { Cookie: cookie } })).body.user.id, userId)
+    assert.equal((await api.get('/api/me', { headers: cleared })).body.user.isDemo, true)
+    assert.equal((await api.get('/api/me', { headers: { ...cleared, ...headers } })).body.user.id, userId)
+    assert.notEqual((await api.get('/api/mcp/status', { headers: cleared })).body.userKey, accounts.userKey)
+    const originalFallback = app.config.allowDemoFallback
+    try {
+      app.config.allowDemoFallback = false
+      assert.equal((await api.get('/api/me', { headers: cleared })).status, 401)
+      assert.equal((await api.post('/api/mcp/events-ticket', undefined, { headers: cleared })).status, 401)
+    } finally {
+      app.config.allowDemoFallback = originalFallback
+    }
+  })
+
+  await check('MCP SSE 票据绑定签发账号，可单次使用并拒绝过期票据', async () => {
+    const issue = await api.post('/api/mcp/events-ticket', undefined, { headers: { ...headers, Cookie: 'gw_session=stale' } })
+    assert.equal(issue.status, 200)
+    assert.ok(issue.body.ticket)
+    assert.equal((await api.get('/api/mcp/events', { headers: { Cookie: cookie } })).status, 401)
+    const path = `/api/mcp/events?ticket=${encodeURIComponent(issue.body.ticket)}`
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 3000)
+    try {
+      const stream = await fetch(baseUrl + path, { headers: { Cookie: 'gw_session=stale' }, signal: controller.signal })
+      assert.equal(stream.status, 200)
+      assert.equal(subscriberCount(userId), 1)
+      assert.equal(emit('u_9f2a8c', 'mcp_status', { guest: true }), 0)
+      assert.equal(emit(userId, 'mcp_status', { connected: true }), 1)
+      const reader = stream.body.getReader()
+      const decoder = new TextDecoder()
+      let received = ''
+      while (!received.includes('data: {"connected":true}')) {
+        const { value, done } = await reader.read()
+        assert.equal(done, false)
+        received += decoder.decode(value, { stream: true })
+      }
+      await reader.cancel()
+      assert.equal((await api.get(path, { headers })).status, 401)
+    } finally {
+      clearTimeout(timeout)
+      controller.abort()
+    }
+    const expiring = await api.post('/api/mcp/events-ticket', undefined, { headers })
+    const now = Date.now
+    try {
+      Date.now = () => now() + 31_000
+      assert.equal((await api.get(`/api/mcp/events?ticket=${expiring.body.ticket}`, { headers })).status, 401)
+    } finally {
+      Date.now = now
+    }
+  })
+
+  await check('清除 Cookie 认证后签发的 SSE 票据只订阅演示账号', async () => {
+    const issued = await api.post('/api/mcp/events-ticket', undefined, { headers: { Cookie: cookie, 'X-Session-Cleared': '1' } })
+    assert.equal(issued.status, 200)
+    const controller = new AbortController()
+    const abort = setTimeout(() => controller.abort(), 3000)
+    try {
+      const stream = await fetch(`${baseUrl}/api/mcp/events?ticket=${issued.body.ticket}`, {
+        headers: { Cookie: cookie }, signal: controller.signal,
+      })
+      assert.equal(stream.status, 200)
+      assert.equal(subscriberCount('u_9f2a8c'), 1)
+      assert.equal(subscriberCount(userId), 0)
+      await stream.body.cancel()
+    } finally {
+      clearTimeout(abort)
+      controller.abort()
+    }
+  })
+
+  await check('登出撤销会话后，已签发的 MCP 票据也无法兑换', async () => {
+    const issued = await api.post('/api/mcp/events-ticket', undefined, { headers })
+    assert.equal(issued.status, 200)
+    const logout = await api.post('/api/auth/logout', {}, { headers: { Cookie: cookie } })
+    assert.equal(logout.status, 200)
+    assert.match(logout.headers.get('set-cookie'), /Max-Age=0/)
+    const rejected = await api.get(`/api/mcp/events?ticket=${issued.body.ticket}`, { headers })
+    assert.equal(rejected.status, 401)
+  })
+}
+
 /* ---------------- 主流程 ---------------- */
 
 async function main() {
   console.log('管我一下PC · 后端端到端验收（verify:api）\n')
 
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'guanwo-verify-'))
+  const tmpDir = fs.mkdtempSync(path.join('/tmp', 'guanwo-verify-'))
   const dbPath = path.join(tmpDir, 'verify.sqlite')
   const uploadsDir = path.join(tmpDir, 'uploads')
 
@@ -856,8 +1035,9 @@ async function main() {
 
   try {
     await test1_publicSquare(api)
-    await test2_accountAndRotate(api)
-    await test3_moderationAndShortCode(api)
+    const accounts = await test2_accountAndRotate(api)
+    const { pendingId } = await test3_moderationAndShortCode(api)
+    await testP1SessionIsolation(api, app, baseUrl, accounts, pendingId)
     await test4_bondAndMemoryIsolation(api)
     await test5_mcp(api)
     await test6_worldClockAndInbox(api)

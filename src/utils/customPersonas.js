@@ -1,11 +1,102 @@
 import { CHARACTERS } from '../data'
 import { normalizeBondMetricItem, suggestBondMetricsForConfig } from './userBonds'
-import { apiRequest, isBackendOnline, isOfflineError } from './apiClient'
+import {
+  apiRequest, captureSessionSnapshot, isSessionSnapshotActive, getCurrentUser, getSessionKey, getSessionTag, getSessionToken,
+  isBackendOnline, isLegacyDraft, isOfflineError, isPendingLogout,
+  LOCAL_DRAFT_PERSONAS_KEY, PUBLISHED_PERSONAS_KEY as STORAGE_KEY, readJsonCache, writeJsonCache,
+} from './apiClient'
 
-const STORAGE_KEY = 'guanwo_published_personas_v1'
 export const API_PERSONAS_CACHE_KEY = 'guanwo_api_personas_cache_v1'
 export const API_PERSONA_DETAIL_CACHE_KEY = 'guanwo_api_persona_detail_v1'
 export const PERSONAS_UPDATED_EVENT = 'guanwo-personas-updated'
+const REACTION_FIELDS = ['likesCount', 'savesCount', 'likedByMe', 'savedByMe']
+const PENDING_AUTH_OWNER = '__pending_auth__'
+const LEGACY_DRAFT_OWNERS_KEY = 'guanwo_legacy_draft_owners_v1'
+export const PERSONA_DELETION_LEDGER_KEY = 'guanwo_persona_deletions_v1'
+export const PERSONA_TOMBSTONE_BACKUP_KEY = 'guanwo_persona_tombstones_v1'
+const PERSONA_LEDGER_KEYS = [PERSONA_DELETION_LEDGER_KEY, PERSONA_TOMBSTONE_BACKUP_KEY]
+const knownDeletedIds = new Set()
+const ledgerKeyForId = id => `${PERSONA_DELETION_LEDGER_KEY}:${id}`
+const backupKeyForId = id => `${PERSONA_TOMBSTONE_BACKUP_KEY}:${id}`
+
+const PERSONA_CACHE_KEYS = [API_PERSONA_DETAIL_CACHE_KEY, API_PERSONAS_CACHE_KEY]
+
+function readDeletionLedger() {
+  let rev = 0
+  const byId = Object.create(null)
+  const merge = (revision, revisions) => {
+    if (Number.isSafeInteger(revision)) rev = Math.max(rev, revision)
+    for (const [id, value] of Object.entries(revisions || {})) {
+      if (!Number.isSafeInteger(value) || value <= 0) continue
+      byId[id] = Math.max(byId[id] || 0, value)
+      rev = Math.max(rev, value)
+    }
+  }
+  for (const key of PERSONA_LEDGER_KEYS) {
+    const stored = readJsonCache(key)
+    merge(stored?.rev, stored?.byId)
+  }
+  try {
+    const storage = window.localStorage
+    for (let i = 0; i < storage.length; i += 1) {
+      const key = storage.key(i)
+      for (const prefix of PERSONA_LEDGER_KEYS) if (key?.startsWith(`${prefix}:`)) knownDeletedIds.add(key.slice(prefix.length + 1))
+    }
+  } catch { /* storage enumeration unavailable */ }
+  for (const id of knownDeletedIds) {
+    for (const key of [ledgerKeyForId(id), backupKeyForId(id)]) {
+      const stored = readJsonCache(key)
+      if (stored?.id === id && Number.isSafeInteger(stored.rev) && stored.rev > 0) {
+        byId[id] = Math.max(byId[id] || 0, stored.rev)
+        rev = Math.max(rev, stored.rev)
+      }
+    }
+  }
+  // 继续识别旧版本已经保存在缓存中的删除版本。
+  for (const key of PERSONA_CACHE_KEYS) {
+    const cache = readJsonCache(key)
+    merge(cache?.ledgerRev, cache?.tombstones)
+  }
+  return { rev, byId }
+}
+
+export function personaRevision(id) {
+  return readDeletionLedger().byId[id] || 0
+}
+
+function isPersonaRevisionCurrent(id, idRevision, globalRevision) {
+  const ledger = readDeletionLedger()
+  return ledger.rev === globalRevision && (ledger.byId[id] || 0) === idRevision
+}
+
+function advancePersonaRevision(id) {
+  const { rev, byId } = readDeletionLedger()
+  const nextRev = rev + 1
+  const entry = { rev: nextRev, byId: { ...byId, [id]: nextRev } }
+  knownDeletedIds.add(id)
+  const perIdEntry = { id, rev: nextRev }
+  const primaryWritten = writeJsonCache(ledgerKeyForId(id), perIdEntry)
+  const globalWritten = writeJsonCache(PERSONA_DELETION_LEDGER_KEY, entry)
+  if (primaryWritten && globalWritten && readJsonCache(ledgerKeyForId(id))?.rev >= nextRev) return true
+
+  for (const key of PERSONA_CACHE_KEYS) removePersonaCache(key)
+  const latest = readDeletionLedger()
+  for (const [otherId, revision] of Object.entries(latest.byId)) {
+    entry.byId[otherId] = Math.max(entry.byId[otherId] || 0, revision)
+  }
+  entry.rev = Math.max(nextRev, latest.rev)
+  const backupWritten = writeJsonCache(backupKeyForId(id), perIdEntry)
+  writeJsonCache(PERSONA_TOMBSTONE_BACKUP_KEY, entry)
+  return (primaryWritten && readJsonCache(ledgerKeyForId(id))?.rev >= nextRev) ||
+    (backupWritten && readJsonCache(backupKeyForId(id))?.rev >= nextRev)
+}
+
+function withDeletionLedgerLock(update) {
+  // Web Locks 序列化同源标签页的读改写，旧浏览器沿用同步存储。
+  return globalThis.navigator?.locks
+    ? globalThis.navigator.locks.request(PERSONA_DELETION_LEDGER_KEY, update)
+    : update()
+}
 
 const GRADS = [
   'linear-gradient(145deg,#6a5cff,#b06bff)',
@@ -54,10 +145,9 @@ export function compressImageFileToDataUrl(file, maxSize = 760, quality = 0.84) 
   })
 }
 
-export function getPublishedPersonas() {
-  if (typeof window === 'undefined') return []
+function readPersonaList(key) {
   try {
-    const raw = window.localStorage?.getItem(STORAGE_KEY)
+    const raw = getStorage()?.getItem(key)
     if (!raw) return []
     const parsed = JSON.parse(raw)
     return Array.isArray(parsed) ? parsed : []
@@ -66,34 +156,268 @@ export function getPublishedPersonas() {
   }
 }
 
-function writePublishedPersonas(list) {
-  if (typeof window === 'undefined') return false
+function writePersonaList(key, list) {
+  const storage = getStorage()
+  if (!storage) return false
   try {
-    window.localStorage?.setItem(STORAGE_KEY, JSON.stringify(list))
+    storage.setItem(key, JSON.stringify(list))
   } catch {
     return false
-  }
-  try {
-    window.dispatchEvent(new CustomEvent(PERSONAS_UPDATED_EVENT))
-  } catch {
-    // ignore
   }
   return true
 }
 
-export function savePublishedPersona(persona) {
-  const list = getPublishedPersonas()
-  const idx = list.findIndex(item => item.id === persona.id)
-  const next = idx >= 0
-    ? list.map(item => (item.id === persona.id ? persona : item))
-    : [persona, ...list]
-  writePublishedPersonas(next)
-  return persona
+function notifyPersonasUpdated(detail) {
+  try {
+    window.dispatchEvent(new CustomEvent(PERSONAS_UPDATED_EVENT, { detail }))
+  } catch {
+    // ignore
+  }
+}
+
+export function getLocalOwnerId() {
+  if (!getSessionToken() || isPendingLogout()) return 'guest'
+  const user = getCurrentUser()
+  return user ? String(user.id) : null
+}
+
+function matchesDraft(draft, ownerId, sessionTag) {
+  return draft.localOwnerId === PENDING_AUTH_OWNER
+    ? sessionTag !== 'guest' && draft.sessionTag === sessionTag
+    : ownerId !== null && draft.localOwnerId === ownerId
+}
+
+function readLegacyOwners() {
+  return new Map(Object.entries(readJsonCache(LEGACY_DRAFT_OWNERS_KEY, {})))
+}
+
+export function getUnclaimedLegacyDrafts() {
+  const owners = readLegacyOwners()
+  const recovered = new Set(readPersonaList(LOCAL_DRAFT_PERSONAS_KEY)
+    .filter(draft => draft.recoveredLegacyDraft).map(draft => draft.id))
+  return readPersonaList(STORAGE_KEY).filter(draft => isLegacyDraft(draft) &&
+    !draft.localOwnerId && !owners.has(draft.id) && !recovered.has(draft.id))
+}
+
+function recoverLegacyDrafts(ids) {
+  const wanted = new Set(ids)
+  const candidates = getUnclaimedLegacyDrafts().filter(draft => wanted.has(draft.id))
+  if (!candidates.length) return []
+  const ownerId = getLocalOwnerId()
+  const sessionTag = getSessionTag()
+  const drafts = readPersonaList(LOCAL_DRAFT_PERSONAS_KEY)
+  const recovered = candidates.map(draft => ({
+    ...draft,
+    auditStatus: 'local_only',
+    localOwnerId: ownerId ?? PENDING_AUTH_OWNER,
+    ...(ownerId === null ? { sessionTag } : {}),
+    recoveredLegacyDraft: true,
+  }))
+  const recoveredIds = new Set(recovered.map(draft => draft.id))
+  const next = [...recovered, ...drafts.filter(draft =>
+    !recoveredIds.has(draft.id) || !matchesDraft(draft, ownerId, sessionTag))]
+  if (!writePersonaList(LOCAL_DRAFT_PERSONAS_KEY, next)) return []
+  const original = readPersonaList(STORAGE_KEY)
+  const remaining = original.filter(draft => !candidates.some(candidate =>
+    candidate.id === draft.id && isLegacyDraft(draft) && !draft.localOwnerId))
+  // 先保存目标，再移除源。若源写入失败，回滚；回滚失败时由恢复标记防止再次认领。
+  if (!writePersonaList(STORAGE_KEY, remaining) && writePersonaList(LOCAL_DRAFT_PERSONAS_KEY, drafts)) return []
+  notifyPersonasUpdated()
+  return recovered
+}
+
+export function claimLegacyDraft(id) {
+  return recoverLegacyDrafts([id])[0] || null
+}
+
+export function claimAllUnclaimedLegacyDrafts() {
+  return recoverLegacyDrafts(getUnclaimedLegacyDrafts().map(draft => draft.id))
+}
+
+export function discardUnclaimedLegacyDraft(id) {
+  if (!getUnclaimedLegacyDrafts().some(draft => draft.id === id)) return false
+  const remaining = readPersonaList(STORAGE_KEY).filter(draft =>
+    draft.id !== id || !isLegacyDraft(draft) || draft.localOwnerId)
+  if (!writePersonaList(STORAGE_KEY, remaining)) return false
+  notifyPersonasUpdated()
+  return true
+}
+
+export function migrateLegacyLocalDrafts() {
+  const ownerId = getLocalOwnerId()
+  const sessionTag = getSessionTag()
+  const published = readPersonaList(STORAGE_KEY)
+  const legacy = published.filter(isLegacyDraft)
+  const drafts = readPersonaList(LOCAL_DRAFT_PERSONAS_KEY)
+  const owners = readLegacyOwners()
+  const migrated = new Set()
+  let claimsPending = false
+
+  if (ownerId !== null && sessionTag !== 'guest') {
+    for (const draft of drafts.filter(item => item.localOwnerId === PENDING_AUTH_OWNER && item.sessionTag === sessionTag)) {
+      const { sessionTag: _tag, ...data } = draft
+      const index = drafts.findIndex(item => item.id === draft.id && item.localOwnerId === ownerId)
+      const claimed = { ...data, localOwnerId: ownerId }
+      if (index === -1) drafts.push(claimed)
+      else drafts[index] = claimed
+      drafts.splice(drafts.indexOf(draft), 1)
+      claimsPending = true
+    }
+  }
+
+  let ownersChanged = false
+  for (const draft of legacy) {
+    // 缺少可验证归属的旧版草稿留在原处，避免换号后被认领。
+    const draftOwner = draft.localOwnerId || owners.get(draft.id)
+    if (!draftOwner || draftOwner === PENDING_AUTH_OWNER) continue
+    if (owners.get(draft.id) !== draftOwner) {
+      owners.set(draft.id, draftOwner)
+      ownersChanged = true
+    }
+    migrated.add(draft.id)
+    if (!drafts.some(item => item.id === draft.id && item.localOwnerId === draftOwner)) {
+      drafts.push({ ...draft, auditStatus: 'local_only', localOwnerId: draftOwner })
+    }
+  }
+
+  if (ownersChanged) writeJsonCache(LEGACY_DRAFT_OWNERS_KEY, Object.fromEntries(owners))
+  if ((migrated.size || claimsPending) && !writePersonaList(LOCAL_DRAFT_PERSONAS_KEY, drafts)) return false
+  if (migrated.size) {
+    if (!writePersonaList(STORAGE_KEY, published.filter(item => !isLegacyDraft(item) || !migrated.has(item.id)))) return false
+    for (const id of migrated) owners.delete(id)
+    writeJsonCache(LEGACY_DRAFT_OWNERS_KEY, Object.fromEntries(owners))
+  }
+  return migrated.size === legacy.length
+}
+
+export function getPublishedPersonas() {
+  migrateLegacyLocalDrafts()
+  const ownerId = getLocalOwnerId()
+  const sessionTag = getSessionTag()
+  const drafts = readPersonaList(LOCAL_DRAFT_PERSONAS_KEY)
+  const revisions = readDeletionLedger().byId
+  const isCurrent = row => (row.cachedPersonaRevision || 0) >= (revisions[row.id] || 0)
+  const byId = new Map()
+  for (const draft of drafts) {
+    if (isCurrent(draft) && matchesDraft(draft, ownerId, sessionTag) &&
+        (!byId.has(draft.id) || draft.localOwnerId === PENDING_AUTH_OWNER)) byId.set(draft.id, draft)
+  }
+  const legacyOwners = readLegacyOwners()
+  for (const persona of readPersonaList(STORAGE_KEY)) {
+    if (!isCurrent(persona) || (isPendingLogout() && !isLegacyDraft(persona))) continue
+    const storedOwner = isLegacyDraft(persona)
+      ? persona.localOwnerId || legacyOwners.get(persona.id)
+      : persona.ownerId
+    if (ownerId !== null && storedOwner === ownerId && !byId.has(persona.id)) byId.set(persona.id, persona)
+  }
+  return [...byId.values()]
+}
+
+function removeLocalDrafts(ids) {
+  const ownerId = getLocalOwnerId()
+  const sessionTag = getSessionTag()
+  const drafts = readPersonaList(LOCAL_DRAFT_PERSONAS_KEY)
+  const remaining = drafts.filter(draft => !ids.includes(draft.id) || !matchesDraft(draft, ownerId, sessionTag))
+  return remaining.length === drafts.length || writePersonaList(LOCAL_DRAFT_PERSONAS_KEY, remaining)
+}
+
+export function savePublishedPersona(persona, beforeWrite = () => {}) {
+  migrateLegacyLocalDrafts()
+  const ownerId = getLocalOwnerId()
+  const sessionTag = getSessionTag()
+  const cachedPersonaRevision = personaRevision(persona.id)
+  if (isLegacyDraft(persona)) {
+    if (ownerId === null && sessionTag === 'guest') return null
+    const drafts = readPersonaList(LOCAL_DRAFT_PERSONAS_KEY)
+    const draft = {
+      ...persona,
+      auditStatus: 'local_only',
+      cachedPersonaRevision,
+      localOwnerId: ownerId ?? PENDING_AUTH_OWNER,
+      ...(ownerId === null ? { sessionTag } : {}),
+    }
+    const next = [draft, ...drafts.filter(item => item.id !== draft.id || !matchesDraft(item, ownerId, sessionTag))]
+    if (beforeWrite() === false) return null
+    if (!writePersonaList(LOCAL_DRAFT_PERSONAS_KEY, next)) return null
+    try {
+      beforeWrite()
+    } catch (err) {
+      const saved = readPersonaList(LOCAL_DRAFT_PERSONAS_KEY)
+      writePersonaList(LOCAL_DRAFT_PERSONAS_KEY, saved.filter(item => JSON.stringify(item) !== JSON.stringify(draft)))
+      throw err
+    }
+    notifyPersonasUpdated()
+    return draft
+  }
+  if (ownerId === null || isPendingLogout()) return null
+  const published = { ...persona, ownerId, cachedPersonaRevision }
+  const previous = readPersonaList(STORAGE_KEY)
+  const list = [published, ...previous.filter(item => isLegacyDraft(item) || item.id !== persona.id || item.ownerId !== ownerId)]
+  if (beforeWrite() === false || !writePersonaList(STORAGE_KEY, list)) return null
+  try {
+    if (beforeWrite() === false) {
+      revertPersonaCacheWrite(STORAGE_KEY, list, previous)
+      return null
+    }
+  } catch (err) {
+    revertPersonaCacheWrite(STORAGE_KEY, list, previous)
+    throw err
+  }
+  notifyPersonasUpdated()
+  return published
+}
+
+function removePersonaCache(key) {
+  try {
+    getStorage()?.removeItem(key)
+  } catch {
+    // 浏览器可能禁用持久化存储。
+  }
+}
+
+function prunePersonaApiCaches(shouldRemove) {
+  for (const key of PERSONA_CACHE_KEYS) {
+    const cache = readJsonCache(key)
+    if (!cache?.items) continue
+    const list = Array.isArray(cache.items)
+    const ids = list ? cache.items.map(item => item.id) : Object.keys(cache.items)
+    if (!ids.some(shouldRemove)) continue
+    const items = list
+      ? cache.items.filter(item => !shouldRemove(item.id))
+      : Object.fromEntries(Object.entries(cache.items).filter(([id]) => !shouldRemove(id)))
+    const { ledgerRev, tombstones } = cache
+    const itemsRev = cache.itemsRev ?? cache.ledgerRev ?? 0
+    if (writeJsonCache(key, { ...cache, items, itemsRev, ledgerRev, tombstones, source: 'delete' })) continue
+    if (!writeJsonCache(key, { ledgerRev, tombstones, source: 'delete' })) removePersonaCache(key)
+  }
+}
+
+function clearPersonaApiCaches(id) {
+  const persisted = advancePersonaRevision(id)
+  prunePersonaApiCaches(candidate => candidate === id)
+  return persisted
 }
 
 export function deletePublishedPersona(id) {
-  const list = getPublishedPersonas().filter(item => item.id !== id)
-  writePublishedPersonas(list)
+  const startKey = getSessionKey()
+  return withDeletionLedgerLock(() => {
+    if (getSessionKey() !== startKey) return false
+    return removePublishedPersona(id)
+  })
+}
+
+function removePublishedPersona(id) {
+  migrateLegacyLocalDrafts()
+  const draftsRemoved = removeLocalDrafts([id])
+  const ownerId = getLocalOwnerId()
+  const owners = readLegacyOwners()
+  const previous = readPersonaList(STORAGE_KEY)
+  const list = previous.filter(item => item.id !== id || ownerId === null ||
+    (isLegacyDraft(item) ? item.localOwnerId || owners.get(item.id) : item.ownerId) !== ownerId)
+  const invalidated = clearPersonaApiCaches(id)
+  const removed = list.length === previous.length || writePersonaList(STORAGE_KEY, list)
+  notifyPersonasUpdated({ id, source: 'delete' })
+  return invalidated && removed && draftsRemoved
 }
 
 export function getAllCharacters() {
@@ -120,56 +444,66 @@ function getStorage() {
   }
 }
 
+function readScopedPersonaCache(key) {
+  const ownerId = getLocalOwnerId()
+  if (ownerId === null || isPendingLogout()) return null
+  const cache = readJsonCache(key)
+  if (cache?.ownerId !== ownerId || !cache.items) return null
+  const { byId } = readDeletionLedger()
+  const visible = id => (byId[id] || 0) <= (cache.itemsRev ?? cache.ledgerRev ?? 0)
+  const items = Array.isArray(cache.items)
+    ? cache.items.filter(item => visible(item.id))
+    : Object.fromEntries(Object.entries(cache.items).filter(([id]) => visible(id)))
+  return { ...cache, items }
+}
+
 function readApiPersonaCache() {
-  const storage = getStorage()
-  if (!storage) return { items: [], updatedAt: '' }
+  const cache = readScopedPersonaCache(API_PERSONAS_CACHE_KEY)
+  return Array.isArray(cache?.items) ? cache : { items: [], updatedAt: '' }
+}
+
+function revertPersonaCacheWrite(key, entry, previous) {
   try {
-    const raw = storage.getItem(API_PERSONAS_CACHE_KEY)
-    if (!raw) return { items: [], updatedAt: '' }
-    const parsed = JSON.parse(raw)
-    return {
-      items: Array.isArray(parsed?.items) ? parsed.items : [],
-      updatedAt: parsed?.updatedAt || '',
-    }
+    const storage = getStorage()
+    if (storage?.getItem(key) !== JSON.stringify(entry)) return
+    if (previous !== undefined && writeJsonCache(key, previous)) return
+    storage.removeItem(key)
   } catch {
-    return { items: [], updatedAt: '' }
+    // 读取缓存时仍会用独立删除版本过滤旧数据。
   }
 }
 
-function writeApiPersonaCache(items) {
-  const storage = getStorage()
-  if (!storage) return
-  try {
-    storage.setItem(
-      API_PERSONAS_CACHE_KEY,
-      JSON.stringify({ items: Array.isArray(items) ? items : [], updatedAt: new Date().toISOString() })
-    )
-  } catch {
-    // ignore
+function trackPersonaCacheWrites(isCurrent, itemsRev) {
+  const writes = []
+  const recheck = () => {
+    if (isCurrent()) return true
+    for (const [key, entry, previous] of writes.splice(0).reverse()) {
+      revertPersonaCacheWrite(key, entry, previous)
+    }
+    return false
+  }
+  const write = (key, entry, previous) => {
+    if (!recheck()) return false
+    const written = writeJsonCache(key, entry)
+    if (written) writes.push([key, entry, previous])
+    return recheck() && written
+  }
+  const writeApiCache = (key, items, source) => {
+    const ownerId = getLocalOwnerId()
+    const { ledgerRev, tombstones } = readJsonCache(key) || {}
+    if (ownerId === null || isPendingLogout()) return false
+    return write(key, { ownerId, items, source, ledgerRev, tombstones, itemsRev, updatedAt: new Date().toISOString() })
+  }
+  return {
+    recheck,
+    writePublished: (list, previous) => write(STORAGE_KEY, list, previous),
+    writeApiPersonaCache: (items, source) => writeApiCache(API_PERSONAS_CACHE_KEY, items, source),
+    writeApiPersonaDetailCache: (items, source) => writeApiCache(API_PERSONA_DETAIL_CACHE_KEY, items, source),
   }
 }
 
 function readApiPersonaDetailCache() {
-  const storage = getStorage()
-  if (!storage) return {}
-  try {
-    const raw = storage.getItem(API_PERSONA_DETAIL_CACHE_KEY)
-    if (!raw) return {}
-    const parsed = JSON.parse(raw)
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
-  } catch {
-    return {}
-  }
-}
-
-function writeApiPersonaDetailCache(map) {
-  const storage = getStorage()
-  if (!storage) return
-  try {
-    storage.setItem(API_PERSONA_DETAIL_CACHE_KEY, JSON.stringify(map || {}))
-  } catch {
-    // ignore
-  }
+  return readScopedPersonaCache(API_PERSONA_DETAIL_CACHE_KEY)?.items || Object.create(null)
 }
 
 /** 读取后端返回的公开卡片列表（用于合并最新计数与 likedByMe） */
@@ -264,14 +598,17 @@ export function normalizeApiPersona(raw, fallback = null) {
 /** 按 id 读取后端缓存的角色（详情缓存优先，其次列表卡片，均归一化补齐兜底结构） */
 export function findApiPersonaById(id) {
   if (!id) return null
-  const detail = readApiPersonaDetailCache()[id]
-  const card = readApiPersonaCache().items.find(item => item.id === id) || null
+  const details = readApiPersonaDetailCache()
+  const detail = Object.hasOwn(details, id) ? details[id] : null
+  const card = readApiPersonaCache().items.find(item => item.id === id && !item.isReactionStub) || null
   if (detail) return normalizeApiPersona(detail, card)
   return card ? normalizeApiPersona(card) : null
 }
 
-// 同一时刻只允许一个角色列表同步请求在飞（Home / RankList / App 会并发触发）
+// 同一会话共用角色列表同步请求（Home / RankList / App 会并发触发）
+const MAX_PERSONA_PAGES = 500
 let personasSyncPromise = null
+let personasSyncKey = ''
 
 /**
  * 并发拉取公开广场列表（官方 / 广场种子 / 已过审投稿）与「我创作的角色」，
@@ -279,68 +616,111 @@ let personasSyncPromise = null
  * @returns {Promise<{items:Array, mine:Array}|null>}
  */
 export async function syncPersonasFromApi() {
-  if (!isBackendOnline()) return null
-  if (personasSyncPromise) return personasSyncPromise
+  const startKey = getSessionKey()
+  if (!isBackendOnline() || isPendingLogout() || getLocalOwnerId() === null) return null
+  const startLedger = readDeletionLedger()
+  const startGlobalRev = startLedger.rev
+  const startRevs = new Map()
+  const revisionsCurrent = rows => rows.every(item =>
+    personaRevision(item.id) === (startRevs.get(item.id) ?? 0))
+  const isCurrent = () => {
+    if (getSessionKey() !== startKey) return false
+    const ledger = readDeletionLedger()
+    return ledger.rev === startGlobalRev &&
+      Object.entries(ledger.byId).every(([id, revision]) => revision === startLedger.byId[id]) &&
+      Object.keys(ledger.byId).length === Object.keys(startLedger.byId).length
+  }
+  const syncKey = `${startKey}:${startGlobalRev}`
+  if (personasSyncPromise && personasSyncKey === syncKey) return personasSyncPromise
 
+  personasSyncKey = syncKey
   personasSyncPromise = (async () => {
     try {
+      const query = { tab: 'all', sort: 'id', limit: 100 }
       const [listRes, mineRes] = await Promise.all([
-        apiRequest('/api/personas', { query: { tab: 'all', limit: 100 } }),
+        apiRequest('/api/personas', { query }),
         apiRequest('/api/mine/personas'),
       ])
+      if (getSessionKey() !== startKey) return null
 
-      const items = Array.isArray(listRes?.items) ? listRes.items : []
+      const expectedTotal = listRes?.total
+      const catalogVersion = listRes?.catalogVersion
+      if (!Number.isSafeInteger(expectedTotal) || expectedTotal < 0 || !catalogVersion) return null
+      const itemsById = new Map()
+      let pageItems = Array.isArray(listRes?.items) ? listRes.items : []
+      for (const item of pageItems) itemsById.set(item.id, item)
+      for (let page = 1; page < MAX_PERSONA_PAGES && pageItems.length && itemsById.size < expectedTotal; page += 1) {
+        const afterId = pageItems[pageItems.length - 1].id
+        const pageRes = await apiRequest('/api/personas', { query: { ...query, afterId } })
+        if (getSessionKey() !== startKey || pageRes?.catalogVersion !== catalogVersion || pageRes?.total !== expectedTotal) return null
+        pageItems = Array.isArray(pageRes?.items) ? pageRes.items : []
+        const previousSize = itemsById.size
+        for (const item of pageItems) {
+          if (!itemsById.has(item.id)) itemsById.set(item.id, item)
+        }
+        if (itemsById.size === previousSize) return null
+      }
+      const items = [...itemsById.values()]
       const mine = Array.isArray(mineRes?.items) ? mineRes.items : []
+      for (const item of [...items, ...mine, ...readPersonaList(STORAGE_KEY)]) {
+        if (!startRevs.has(item.id)) startRevs.set(item.id, startLedger.byId[item.id] || 0)
+      }
 
-      // 1) 公开卡片（含最新 usesCount / likesCount / likedByMe）缓存
-      writeApiPersonaCache(items)
-
-      // 2) 我创作的角色（user_custom）：以当前账号服务端返回为主重建列表，保留未同步的 local_only 草稿
-      const local = getPublishedPersonas()
-      const localById = new Map(local.map(p => [p.id, p]))
-      const merged = []
-      const seen = new Set()
-
-      mine.forEach(item => {
-        seen.add(item.id)
-        const existing = localById.get(item.id)
-        if (existing) {
-          merged.push(normalizeApiPersona({
-            ...existing,
-            auditStatus: item.auditStatus || existing.auditStatus || 'approved',
-            auditReason: item.auditReason || existing.auditReason || '',
-            shortCode: item.shortCode || existing.shortCode || '',
-            uses: item.usesCount ?? existing.uses,
-            likes: item.likesCount ?? existing.likes,
-            coverImage: item.coverImage || existing.coverImage || '',
-            isCustomCover: typeof item.isCustomCover === 'boolean' ? item.isCustomCover : existing.isCustomCover,
-            grad: item.grad || existing.grad || '',
-            isUserPublished: true,
-          }))
-        } else {
-          merged.push(normalizeApiPersona({
-            ...item,
-            isUserPublished: true,
-            authorName: item.authorName || '我（工坊共创）',
-            auditStatus: item.auditStatus || 'pending_review',
-          }))
+      return await withDeletionLedgerLock(() => {
+        // 1) 公开卡片（含最新 usesCount / likesCount / likedByMe）缓存
+        if (!isCurrent() || !revisionsCurrent([...items, ...mine, ...readPersonaList(STORAGE_KEY)])) return null
+        if (items.length !== expectedTotal) {
+          console.warn(`[guanwo] 角色列表分页未拉齐（${items.length}/${expectedTotal}）`)
+          return null
         }
+        const writes = trackPersonaCacheWrites(() => isCurrent() && revisionsCurrent([...items, ...mine, ...readPersonaList(STORAGE_KEY)]), startGlobalRev)
+        if (!writes.writeApiPersonaCache(items)) return null
+
+        // 2) 重建当前账号的服务端创作列表。本地草稿保存在独立键中。
+        const migrated = migrateLegacyLocalDrafts()
+        const stored = readPersonaList(STORAGE_KEY)
+        const ownerId = getLocalOwnerId()
+        const local = stored.filter(item => !isLegacyDraft(item) && item.ownerId === ownerId)
+        const localById = new Map(local.map(p => [p.id, p]))
+        const merged = []
+
+        mine.forEach(item => {
+          const existing = localById.get(item.id)
+          if (existing) {
+            merged.push(normalizeApiPersona({
+              ...existing,
+              auditStatus: item.auditStatus || existing.auditStatus || 'approved',
+              auditReason: item.auditReason || existing.auditReason || '',
+              shortCode: item.shortCode || existing.shortCode || '',
+              uses: item.usesCount ?? existing.uses,
+              likes: item.likesCount ?? existing.likes,
+              coverImage: item.coverImage || existing.coverImage || '',
+              isCustomCover: typeof item.isCustomCover === 'boolean' ? item.isCustomCover : existing.isCustomCover,
+              grad: item.grad || existing.grad || '',
+              isUserPublished: true,
+            }))
+          } else {
+            merged.push(normalizeApiPersona({
+              ...item,
+              isUserPublished: true,
+              authorName: item.authorName || '我（工坊共创）',
+              auditStatus: item.auditStatus || 'pending_review',
+            }))
+          }
+        })
+
+        if (!writes.recheck()) return null
+        const revisions = readDeletionLedger().byId
+        const owned = merged.map(item => ({ ...item, ownerId, cachedPersonaRevision: revisions[item.id] || 0 }))
+        const written = writes.writePublished(migrated ? owned : [...owned, ...stored.filter(isLegacyDraft)], stored)
+        if (!writes.recheck()) return null
+        if (written) notifyPersonasUpdated()
+        return { items, mine }
       })
-
-      local.forEach(p => {
-        if (!seen.has(p.id) && p.auditStatus === 'local_only') {
-          merged.push(p)
-        }
-      })
-
-      writePublishedPersonas(merged)
-
-      return { items, mine }
-    } catch (err) {
-      if (isOfflineError(err)) return null
+    } catch {
       return null
     } finally {
-      personasSyncPromise = null
+      if (personasSyncKey === syncKey) personasSyncPromise = null
     }
   })()
 
@@ -352,50 +732,69 @@ export async function syncPersonasFromApi() {
  * @param {string} id
  * @returns {Promise<object|null>} 角色详情
  */
-export async function fetchPersonaDetailFromApi(id) {
-  if (!id || !isBackendOnline()) return null
+export async function fetchPersonaDetailFromApi(id, isLive = () => true) {
+  const startKey = getSessionKey()
+  if (!isLive() || !id || !isBackendOnline() || isPendingLogout() || getLocalOwnerId() === null) return null
+  if (getPublishedPersonas().some(item => item.id === id && isLegacyDraft(item))) return null
+  const startLedger = readDeletionLedger()
+  const startIdRev = startLedger.byId[id] || 0
+  const isCurrent = () => getSessionKey() === startKey && isLive() &&
+    isPersonaRevisionCurrent(id, startIdRev, startLedger.rev)
   try {
     const res = await apiRequest(`/api/personas/${encodeURIComponent(id)}`)
-    const persona = res?.persona || null
-    if (!persona) return null
+    return await withDeletionLedgerLock(() => {
+      if (!isCurrent()) return null
+      const persona = res?.persona || null
+      if (persona?.id !== id) return null
 
-    const cache = readApiPersonaCache()
-    const existing = cache.items.find(item => item.id === persona.id) || null
-    const normalized = normalizeApiPersona(persona, existing)
+      const writes = trackPersonaCacheWrites(isCurrent, startLedger.rev)
+      const cache = readApiPersonaCache()
+      const existing = cache.items.find(item => item.id === persona.id) || null
+      const normalized = normalizeApiPersona(persona, existing?.isReactionStub ? null : existing)
 
-    // 1) 详情缓存
-    const detailMap = readApiPersonaDetailCache()
-    detailMap[persona.id] = { ...normalized, cachedAt: new Date().toISOString() }
-    writeApiPersonaDetailCache(detailMap)
+      // 1) 详情缓存
+      const detailMap = readApiPersonaDetailCache()
+      detailMap[persona.id] = { ...normalized, cachedAt: new Date().toISOString() }
+      if (!writes.writeApiPersonaDetailCache(detailMap, 'detail')) return null
 
-    // 2) 列表缓存中合并计数与点赞/收藏态
-    const items = cache.items.filter(item => item.id !== persona.id)
-    items.push({
-      ...normalized,
-      likesCount: persona.likesCount ?? normalized.likes ?? 0,
-      savesCount: persona.savesCount ?? normalized.savesCount ?? 0,
-      usesCount: persona.usesCount ?? normalized.uses ?? 0,
-      likedByMe: persona.likedByMe !== undefined ? Boolean(persona.likedByMe) : Boolean(existing?.likedByMe),
-      savedByMe: persona.savedByMe !== undefined ? Boolean(persona.savedByMe) : Boolean(existing?.savedByMe),
+      // 2) 列表缓存中合并计数与点赞/收藏态
+      const items = cache.items.filter(item => item.id !== persona.id)
+      items.push({
+        ...normalized,
+        likesCount: persona.likesCount ?? normalized.likes ?? 0,
+        savesCount: persona.savesCount ?? normalized.savesCount ?? 0,
+        usesCount: persona.usesCount ?? normalized.uses ?? 0,
+        likedByMe: persona.likedByMe !== undefined ? Boolean(persona.likedByMe) : Boolean(existing?.likedByMe),
+        savedByMe: persona.savedByMe !== undefined ? Boolean(persona.savedByMe) : Boolean(existing?.savedByMe),
+      })
+      writes.writeApiPersonaCache(items, 'detail')
+      if (!writes.recheck()) return null
+      notifyPersonasUpdated({ id, source: 'detail' })
+      return normalized
     })
-    writeApiPersonaCache(items)
-
-    try {
-      window.dispatchEvent(new CustomEvent(PERSONAS_UPDATED_EVENT))
-    } catch {
-      // ignore
-    }
-    return normalized
   } catch (err) {
-    if (isOfflineError(err)) return null
+    if (err?.status === 404 && isLive()) await clearMissingPersona(id, startKey, startIdRev)
     return null
   }
+}
+
+function clearMissingPersona(id, startKey, startIdRev) {
+  return withDeletionLedgerLock(() => {
+    if (getSessionKey() !== startKey || personaRevision(id) !== startIdRev) return
+    const ownerId = getLocalOwnerId()
+    const records = readPersonaList(STORAGE_KEY)
+    const visible = records.filter(item => item.id !== id || isLegacyDraft(item) || item.ownerId !== ownerId)
+    clearPersonaApiCaches(id)
+    if (visible.length !== records.length) writePersonaList(STORAGE_KEY, visible)
+    notifyPersonasUpdated({ id, source: 'delete' })
+  })
 }
 
 /** 读取服务端角色详情缓存（详情页首次渲染先用缓存，避免闪退） */
 export function getApiPersonaDetail(id) {
   if (!id) return null
-  const detail = readApiPersonaDetailCache()[id]
+  const details = readApiPersonaDetailCache()
+  const detail = Object.hasOwn(details, id) ? details[id] : null
   return detail ? normalizeApiPersona(detail) : null
 }
 
@@ -406,8 +805,10 @@ export function getApiPersonaDetail(id) {
  * @returns {Promise<string>} 封面地址
  */
 export async function uploadCoverViaApi(file) {
+  const startKey = getSessionKey()
   const dataUrl = await compressImageFileToDataUrl(file, 760, 0.84)
-  if (!isBackendOnline()) return dataUrl
+  if (getSessionKey() !== startKey) throw new Error('会话已切换，请重新选择封面。')
+  if (!isBackendOnline() || isPendingLogout()) return dataUrl
   try {
     const res = await apiRequest('/api/uploads/cover', {
       method: 'POST',
@@ -430,11 +831,26 @@ export async function uploadCoverViaApi(file) {
  * @throws {Error} 服务端业务错误（422 机审不通过 / 400 / 429）时抛出带可读原因的错误
  */
 export async function publishPersonaViaApi(persona, { isEdit = false } = {}) {
+  const startSnapshot = captureSessionSnapshot()
+  const assertCurrentSession = () => {
+    if (startSnapshot.pendingLogout || !isSessionSnapshotActive(startSnapshot)) {
+      throw new Error('会话已切换，请重新发布。')
+    }
+  }
+  const assertCurrentEdit = () => {
+    assertCurrentSession()
+    if (isEdit && personaRevision(persona.id) !== startIdRev) {
+      throw new Error('角色状态已变化，请刷新后重试。')
+    }
+  }
+  const startIdRev = isEdit ? personaRevision(persona.id) : 0
+  assertCurrentSession()
   // 服务端只接受站内封面路径（/holo-pack/ 或 /uploads/）；离线期保存的 DataURL 需先转存
   let coverImage = persona.coverImage || ''
   if (coverImage.startsWith('data:')) {
     try {
       const res = await apiRequest('/api/uploads/cover', {
+        sessionSnapshot: startSnapshot,
         method: 'POST',
         body: { dataUrl: coverImage },
         timeout: 8000,
@@ -488,16 +904,17 @@ export async function publishPersonaViaApi(persona, { isEdit = false } = {}) {
   }
 
   try {
+    assertCurrentSession()
     const res = isEdit
-      ? await apiRequest(`/api/personas/${encodeURIComponent(persona.id)}`, { method: 'PUT', body: payload })
-      : await apiRequest('/api/personas', { method: 'POST', body: payload })
+      ? await apiRequest(`/api/personas/${encodeURIComponent(persona.id)}`, { sessionSnapshot: startSnapshot, method: 'PUT', body: payload })
+      : await apiRequest('/api/personas', { sessionSnapshot: startSnapshot, method: 'POST', body: payload })
+    assertCurrentSession()
 
     const serverPersona = res?.persona || null
     const shortCode = res?.shortCode || serverPersona?.shortCode || ''
     const auditStatus = res?.auditStatus || serverPersona?.auditStatus || 'pending_review'
 
     // 本地缓存同步：保留完整的本地人设字段，并附加服务端分配的 id / 短码 / 审核态
-    const local = getPublishedPersonas()
     const nextLocalId = serverPersona?.id || persona.id
     const merged = normalizeApiPersona({
       ...persona,
@@ -510,15 +927,32 @@ export async function publishPersonaViaApi(persona, { isEdit = false } = {}) {
       auditReason: serverPersona?.auditReason || '',
       publishedAt: serverPersona?.publishedAt || persona.publishedAt || new Date().toISOString(),
     })
-    const filtered = local.filter(item => item.id !== persona.id && item.id !== nextLocalId)
-    writePublishedPersonas([merged, ...filtered])
+    return await withDeletionLedgerLock(() => {
+      assertCurrentEdit()
+      // 重新发布同一个 id 时推进边界，旧请求不能覆盖新版本。
+      if (personaRevision(nextLocalId)) advancePersonaRevision(nextLocalId)
 
-    return { persona: merged, shortCode, auditStatus, offline: false }
+      migrateLegacyLocalDrafts()
+      const ownerId = getLocalOwnerId()
+      const filtered = readPersonaList(STORAGE_KEY).filter(item =>
+        isLegacyDraft(item) || item.ownerId !== ownerId || (item.id !== persona.id && item.id !== nextLocalId))
+      const cachedPersonaRevision = personaRevision(nextLocalId)
+      assertCurrentSession()
+      if (ownerId !== null && writePersonaList(STORAGE_KEY, [{ ...merged, ownerId, cachedPersonaRevision }, ...filtered])) {
+        removeLocalDrafts([persona.id, nextLocalId])
+        notifyPersonasUpdated()
+      }
+      return { persona: merged, shortCode, auditStatus, offline: false }
+    })
   } catch (err) {
+    assertCurrentSession()
     if (isOfflineError(err)) {
-      // 离线：静默回退为本地保存
-      savePublishedPersona(persona)
-      return { persona, shortCode: '', auditStatus: 'local_only', offline: true }
+      return await withDeletionLedgerLock(() => {
+        assertCurrentEdit()
+        const draft = savePublishedPersona({ ...persona, auditStatus: 'local_only' }, assertCurrentEdit)
+        if (!draft) throw new Error('无法写入本地草稿，请检查浏览器存储空间。')
+        return { persona: draft, shortCode: '', auditStatus: 'local_only', offline: true }
+      })
     }
     throw err
   }
@@ -529,14 +963,27 @@ export async function publishPersonaViaApi(persona, { isEdit = false } = {}) {
  * @param {string} id
  */
 export async function deletePersonaViaApi(id) {
+  const startKey = getSessionKey()
   if (!id) return false
+  const startIdRev = personaRevision(id)
+  if (getPublishedPersonas().some(item => item.id === id && item.auditStatus === 'local_only')
+    && !readPersonaList(STORAGE_KEY).some(item => item.id === id)
+    && id.startsWith('u-')) {
+    if (!await deletePublishedPersona(id)) throw new Error('无法保存角色删除状态，请检查浏览器存储。')
+    return false
+  }
   try {
     await apiRequest(`/api/personas/${encodeURIComponent(id)}`, { method: 'DELETE' })
-    deletePublishedPersona(id)
-    return true
+    if (getSessionKey() !== startKey) return false
+    return await deletePublishedPersona(id)
   } catch (err) {
+    if (getSessionKey() !== startKey) return false
+    if (err?.status === 404) {
+      await clearMissingPersona(id, startKey, startIdRev)
+      throw err
+    }
     if (isOfflineError(err)) {
-      deletePublishedPersona(id)
+      if (!await deletePublishedPersona(id)) throw new Error('无法保存角色删除状态，请检查浏览器存储。')
       return false
     }
     throw err
@@ -548,54 +995,83 @@ export async function deletePersonaViaApi(id) {
  * @param {string} id
  * @param {'like'|'save'|'use'} action
  * @param {boolean} active
+ * @param {object} baseline 首次离线互动时的卡片基线
  */
-export async function reactPersonaViaApi(id, action, active = true) {
-  if (!id) return null
+export async function reactPersonaViaApi(id, action, active = true, baseline = {}) {
+  const startKey = getSessionKey()
+  if (!id || isPendingLogout() || getLocalOwnerId() === null) return null
+  const startLedger = readDeletionLedger()
+  const startIdRev = startLedger.byId[id] || 0
+  const isCurrent = () => getSessionKey() === startKey &&
+    isPersonaRevisionCurrent(id, startIdRev, startLedger.rev)
+  let res
   try {
-    const res = await apiRequest(`/api/personas/${encodeURIComponent(id)}/react`, {
+    res = await apiRequest(`/api/personas/${encodeURIComponent(id)}/react`, {
       method: 'POST',
       body: { action, active: Boolean(active) },
     })
-    // 回写缓存计数
-    const cache = readApiPersonaCache()
-    const items = cache.items.map(item => {
-      if (item.id !== id) return item
-      return {
-        ...item,
-        likesCount: res?.likesCount ?? item.likesCount,
-        savesCount: res?.savesCount ?? item.savesCount,
-        usesCount: res?.usesCount ?? item.usesCount,
-        likedByMe: res?.likedByMe ?? item.likedByMe,
-        savedByMe: res?.savedByMe ?? item.savedByMe,
-      }
-    })
-    writeApiPersonaCache(items)
+    if (getSessionKey() !== startKey) return null
+  } catch (err) {
+    if (getSessionKey() !== startKey) return null
+    if (err?.status === 404) await clearMissingPersona(id, startKey, startIdRev)
+    if (!isOfflineError(err) || !['like', 'save'].includes(action)) return null
+    if (startIdRev && !findCharacterById(id)) return null
+    const previous = { ...baseline, ...(getApiPersonaById(id) || {}) }
+    const flag = action === 'like' ? 'likedByMe' : 'savedByMe'
+    const count = action === 'like' ? 'likesCount' : 'savesCount'
+    const total = previous[count] ?? (action === 'like' ? previous.likes : previous.saves) ?? 0
+    const delta = Number(Boolean(active)) - Number(Boolean(previous[flag]))
+    res = { [flag]: Boolean(active), [count]: Math.max(0, Number(total) + delta) }
+  }
 
-    // 同步本地已发布列表的计数
-    const local = getPublishedPersonas()
-    const idx = local.findIndex(item => item.id === id)
-    if (idx >= 0) {
-      const next = local.slice()
-      next[idx] = {
-        ...next[idx],
-        likes: res?.likesCount ?? next[idx].likes,
-        uses: res?.usesCount ?? next[idx].uses,
-        likedByMe: res?.likedByMe ?? next[idx].likedByMe,
-        savedByMe: res?.savedByMe ?? next[idx].savedByMe,
+  return withDeletionLedgerLock(() => {
+    if (!isCurrent() || getLocalOwnerId() === null) return null
+    const writes = trackPersonaCacheWrites(isCurrent, startLedger.rev)
+    const items = readApiPersonaCache().items
+    let existing = items.find(item => item.id === id)
+    if (!existing && action !== 'use') {
+      existing = { id, isReactionStub: true }
+      items.push(existing)
+    }
+    if (existing) {
+      for (const key of REACTION_FIELDS) {
+        if (res?.[key] != null) existing[key] = res[key]
       }
-      writePublishedPersonas(next)
+      if (!existing.isReactionStub && res?.usesCount != null) existing.usesCount = res.usesCount
+    }
+    if (!writes.writeApiPersonaCache(items)) return null
+    const details = readApiPersonaDetailCache()
+    if (Object.hasOwn(details, id)) {
+      const detail = details[id]
+      for (const key of REACTION_FIELDS) {
+        if (res?.[key] != null) detail[key] = res[key]
+      }
+      if (res?.likesCount != null) detail.likes = res.likesCount
+      if (res?.usesCount != null) detail.uses = res.usesCount
+      writes.writeApiPersonaDetailCache(details)
+      if (!writes.recheck()) return null
     }
 
+    // 同步本地已发布列表的计数
+    const local = getPublishedPersonas().find(item => item.id === id)
+    if (!writes.recheck()) return null
+    if (local) {
+      savePublishedPersona({
+        ...local,
+        likes: res?.likesCount ?? local.likes,
+        uses: res?.usesCount ?? local.uses,
+        likedByMe: res?.likedByMe ?? local.likedByMe,
+        savedByMe: res?.savedByMe ?? local.savedByMe,
+      }, isCurrent)
+      return writes.recheck() ? res : null
+    }
     try {
       window.dispatchEvent(new CustomEvent(PERSONAS_UPDATED_EVENT))
     } catch {
       // ignore
     }
     return res
-  } catch (err) {
-    if (isOfflineError(err)) return null
-    return null
-  }
+  })
 }
 
 /**

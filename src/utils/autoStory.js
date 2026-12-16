@@ -5,41 +5,20 @@
 // 后端对接（阶段二）：在线时以服务端为真源
 // - GET /api/auto-story/:personaId 读取主线进度
 // - PUT /api/auto-story/:personaId 同步 toggle / turn / advance / restart
-import { apiRequest, isBackendOnline } from './apiClient'
+import { apiRequest, isBackendOnline, captureSessionSnapshot, isSessionSnapshotActive, readSessionCache, writeSessionCache } from './apiClient'
 
 export const AUTO_STORY_STORAGE_KEY = 'guanwo_autostory_v1'
 export const AUTO_STORY_EVENT = 'guanwo:autostory-updated'
 export const AUTO_ADVANCE_TURNS = 2
 
-function getStorage() {
-  try {
-    return typeof window !== 'undefined' ? window.localStorage : null
-  } catch {
-    return null
-  }
+function readStore(snap) {
+  return readSessionCache(AUTO_STORY_STORAGE_KEY, snap)?.items || {}
 }
 
-function readStore() {
-  const storage = getStorage()
-  if (!storage) return {}
+function writeStore(store, snap, isLive = () => true) {
+  if (!isLive() || !writeSessionCache(AUTO_STORY_STORAGE_KEY, { items: store }, snap) || !isLive()) return
   try {
-    const raw = storage.getItem(AUTO_STORY_STORAGE_KEY)
-    if (!raw) return {}
-    const parsed = JSON.parse(raw)
-    return parsed && typeof parsed === 'object' ? parsed : {}
-  } catch {
-    return {}
-  }
-}
-
-function writeStore(store) {
-  const storage = getStorage()
-  if (!storage) return
-  try {
-    storage.setItem(AUTO_STORY_STORAGE_KEY, JSON.stringify(store))
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent(AUTO_STORY_EVENT))
-    }
+    window.dispatchEvent(new CustomEvent(AUTO_STORY_EVENT))
   } catch {
     // ignore
   }
@@ -141,11 +120,11 @@ export function formatActHookMessage(act) {
   return hook ? `[环境：${hook}]` : '[环境：故事翻开了新的一页。]'
 }
 
-export function getAutoStoryState(charId) {
+export function getAutoStoryState(charId, snap = captureSessionSnapshot()) {
   if (!charId) {
     return { enabled: false, actIndex: 0, turnsInAct: 0, totalTurns: 0, updatedAt: null }
   }
-  const store = readStore()
+  const store = readStore(snap)
   const record = store[charId] || {}
   const actIndex = Number.isInteger(record.actIndex) && record.actIndex >= 0 ? record.actIndex : 0
   const turnsInAct = Number.isFinite(record.turnsInAct) && record.turnsInAct >= 0 ? record.turnsInAct : 0
@@ -159,17 +138,17 @@ export function getAutoStoryState(charId) {
   }
 }
 
-function saveState(charId, state) {
-  const store = { ...readStore() }
+function saveState(charId, state, snap, isLive) {
+  const store = { ...readStore(snap) }
   store[charId] = { ...state, updatedAt: new Date().toISOString() }
-  writeStore(store)
-  return getAutoStoryState(charId)
+  writeStore(store, snap, isLive)
+  return getAutoStoryState(charId, snap)
 }
 
 /** 把服务端返回的主线状态写回本地缓存 */
-function applyServerState(charId, state) {
-  if (!charId || !state) return getAutoStoryState(charId)
-  const store = { ...readStore() }
+function applyServerState(charId, state, snap, isLive) {
+  if (!charId || !state) return getAutoStoryState(charId, snap)
+  const store = { ...readStore(snap) }
   store[charId] = {
     enabled: Boolean(state.enabled),
     actIndex: Number.isFinite(state.actIndex) ? state.actIndex : 0,
@@ -177,33 +156,36 @@ function applyServerState(charId, state) {
     totalTurns: Number.isFinite(state.totalTurns) ? state.totalTurns : 0,
     updatedAt: state.updatedAt || new Date().toISOString(),
   }
-  writeStore(store)
-  return getAutoStoryState(charId)
+  writeStore(store, snap, isLive)
+  return getAutoStoryState(charId, snap)
 }
 
 /**
  * 拉取服务端主线进度并回写本地缓存（离线时静默跳过）。
  * @param {string} charId
  */
-export async function syncAutoStoryFromApi(charId) {
-  if (!charId || !isBackendOnline()) return null
+export async function syncAutoStoryFromApi(charId, isLive = () => true) {
+  const snap = captureSessionSnapshot()
+  if (!charId || !isBackendOnline() || snap.pendingLogout || !isLive()) return null
   try {
-    const res = await apiRequest(`/api/auto-story/${encodeURIComponent(charId)}`)
-    return applyServerState(charId, res?.state)
+    const res = await apiRequest(`/api/auto-story/${encodeURIComponent(charId)}`, { sessionSnapshot: snap })
+    if (!isSessionSnapshotActive(snap) || !isLive()) return null
+    return applyServerState(charId, res?.state, snap, isLive)
   } catch {
     return null
   }
 }
 
 /** 把主线操作同步到服务端（离线静默跳过） */
-function syncActionToApi(charId, action, extra = {}) {
-  if (!isBackendOnline()) return
+function syncActionToApi(charId, action, extra, snap, isLive) {
+  if (!isBackendOnline() || snap.pendingLogout || !isSessionSnapshotActive(snap) || !isLive()) return
   apiRequest(`/api/auto-story/${encodeURIComponent(charId)}`, {
+    sessionSnapshot: snap,
     method: 'PUT',
     body: { action, ...extra },
   })
     .then(res => {
-      if (res?.state) applyServerState(charId, res.state)
+      if (res?.state && isSessionSnapshotActive(snap) && isLive()) applyServerState(charId, res.state, snap, isLive)
     })
     .catch(() => {
       // 离线 / 失败时保留本地状态
@@ -217,26 +199,29 @@ function clampActIndex(index, acts) {
 }
 
 /** 开关自动主线推进（默认关），进度保留 */
-export function setAutoStoryEnabled(charId, enabled) {
-  const current = getAutoStoryState(charId)
-  const next = saveState(charId, { ...current, enabled: Boolean(enabled) })
-  syncActionToApi(charId, 'toggle', { enabled: Boolean(enabled) })
+export function setAutoStoryEnabled(charId, enabled, isLive = () => true) {
+  const snap = captureSessionSnapshot()
+  const current = getAutoStoryState(charId, snap)
+  const next = saveState(charId, { ...current, enabled: Boolean(enabled) }, snap, isLive)
+  syncActionToApi(charId, 'toggle', { enabled: Boolean(enabled) }, snap, isLive)
   return next
 }
 
 /** 更新当前幕（保证不越界） */
-export function setAutoStoryAct(charId, actIndex, acts) {
-  const current = getAutoStoryState(charId)
-  return saveState(charId, { ...current, actIndex: clampActIndex(actIndex, acts), turnsInAct: 0 })
+export function setAutoStoryAct(charId, actIndex, acts, isLive = () => true) {
+  const snap = captureSessionSnapshot()
+  const current = getAutoStoryState(charId, snap)
+  return saveState(charId, { ...current, actIndex: clampActIndex(actIndex, acts), turnsInAct: 0 }, snap, isLive)
 }
 
 /**
  * 记录一轮有效对话（用户发言 + 角色正常回复）。开启时按轮次自动推进。
  * @returns {{ state: object, advanced: boolean, completed: boolean, fromActIndex: number, toActIndex: number }}
  */
-export function recordEffectiveTurn(charId, acts) {
+export function recordEffectiveTurn(charId, acts, isLive = () => true) {
+  const snap = captureSessionSnapshot()
   const list = Array.isArray(acts) && acts.length > 0 ? acts : []
-  const current = getAutoStoryState(charId)
+  const current = getAutoStoryState(charId, snap)
   if (!current.enabled) {
     return {
       state: current,
@@ -257,8 +242,8 @@ export function recordEffectiveTurn(charId, acts) {
       actIndex,
       turnsInAct: AUTO_ADVANCE_TURNS,
       totalTurns: current.totalTurns + 1,
-    })
-    syncActionToApi(charId, 'turn', { enabled: true })
+    }, snap, isLive)
+    syncActionToApi(charId, 'turn', { enabled: true }, snap, isLive)
     return { state, advanced: false, completed: true, fromActIndex: actIndex, toActIndex: actIndex }
   }
 
@@ -269,8 +254,8 @@ export function recordEffectiveTurn(charId, acts) {
       actIndex: nextIndex,
       turnsInAct: 0,
       totalTurns: current.totalTurns + 1,
-    })
-    syncActionToApi(charId, 'turn', { enabled: true })
+    }, snap, isLive)
+    syncActionToApi(charId, 'turn', { enabled: true }, snap, isLive)
     return { state, advanced: true, completed: false, fromActIndex: actIndex, toActIndex: nextIndex }
   }
 
@@ -279,30 +264,32 @@ export function recordEffectiveTurn(charId, acts) {
     actIndex,
     turnsInAct: nextTurns,
     totalTurns: current.totalTurns + 1,
-  })
-  syncActionToApi(charId, 'turn', { enabled: true })
+  }, snap, isLive)
+  syncActionToApi(charId, 'turn', { enabled: true }, snap, isLive)
   return { state, advanced: false, completed: false, fromActIndex: actIndex, toActIndex: actIndex }
 }
 
 /** 手动推进下一幕（兜底）；已在最后一幕时返回 advanced=false */
-export function advanceActManually(charId, acts) {
+export function advanceActManually(charId, acts, isLive = () => true) {
+  const snap = captureSessionSnapshot()
   const list = Array.isArray(acts) && acts.length > 0 ? acts : []
-  const current = getAutoStoryState(charId)
+  const current = getAutoStoryState(charId, snap)
   const maxIndex = Math.max(0, list.length - 1)
   const actIndex = Math.min(current.actIndex, maxIndex)
   if (actIndex >= maxIndex) {
     return { state: { ...current, actIndex: maxIndex }, advanced: false, completed: true, fromActIndex: actIndex, toActIndex: actIndex }
   }
   const nextIndex = actIndex + 1
-  const state = saveState(charId, { ...current, actIndex: nextIndex, turnsInAct: 0 })
-  syncActionToApi(charId, 'advance', { maxActs: list.length })
+  const state = saveState(charId, { ...current, actIndex: nextIndex, turnsInAct: 0 }, snap, isLive)
+  syncActionToApi(charId, 'advance', { maxActs: list.length }, snap, isLive)
   return { state, advanced: true, completed: false, fromActIndex: actIndex, toActIndex: nextIndex }
 }
 
 /** 回到第 1 幕（保留开关状态） */
-export function restartAutoStory(charId) {
-  const current = getAutoStoryState(charId)
-  const state = saveState(charId, { ...current, actIndex: 0, turnsInAct: 0 })
-  syncActionToApi(charId, 'restart')
+export function restartAutoStory(charId, isLive = () => true) {
+  const snap = captureSessionSnapshot()
+  const current = getAutoStoryState(charId, snap)
+  const state = saveState(charId, { ...current, actIndex: 0, turnsInAct: 0 }, snap, isLive)
+  syncActionToApi(charId, 'restart', {}, snap, isLive)
   return state
 }

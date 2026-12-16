@@ -4,7 +4,10 @@ import { motion, AnimatePresence } from 'framer-motion'
 import HoloCard, { HOLO_CARDS } from '../components/HoloCard'
 import '../components/HoloCard.css'
 import { CHARACTERS, buildCharacterPrompt, buildMcpConfigJson, buildSkillMarkdown, getLiveMcpInfo } from '../data'
-import { fetchPersonaDetailFromApi, getCharacterById, reactPersonaViaApi } from '../utils/customPersonas'
+import {
+  API_PERSONAS_CACHE_KEY, API_PERSONA_DETAIL_CACHE_KEY, PERSONA_DELETION_LEDGER_KEY, PERSONAS_UPDATED_EVENT,
+  fetchPersonaDetailFromApi, findCharacterById, reactPersonaViaApi,
+} from '../utils/customPersonas'
 import {
   BONDS_UPDATED_EVENT,
   deriveBondChemistry,
@@ -23,7 +26,11 @@ import {
   getAchievementsByCharId,
   syncAchievementsFromApi,
 } from '../utils/userAchievements'
-import { apiRequest, LIVE_MCP_UPDATED_EVENT } from '../utils/apiClient'
+import {
+  apiRequest, API_BOOTSTRAP_EVENT, getSessionKey, LIVE_MCP_UPDATED_EVENT,
+  LOCAL_DRAFT_PERSONAS_KEY, PENDING_LOGOUT_KEY, PUBLISHED_PERSONAS_KEY,
+  SESSION_CHANGED_EVENT, SESSION_TOKEN_KEY, USER_INFO_KEY,
+} from '../utils/apiClient'
 import AppIcon from '../icons/AppIcon'
 
 // 角色 → 全息卡映射：详情页与广场/拆卡共用同一套卡面与角色图。
@@ -73,7 +80,9 @@ export default function DetailPage() {
   const { id } = useParams()
   const nav = useNavigate()
   const [personaRevision, setPersonaRevision] = React.useState(0)
-  const c = React.useMemo(() => getCharacterById(id), [id, personaRevision])
+  const sessionKey = getSessionKey()
+  const persona = React.useMemo(() => findCharacterById(id), [id, personaRevision, sessionKey])
+  const c = persona || CHARACTERS[0]
   const baseCard = HOLO_CARDS.find(h => h.id === (CARD_FOR_CHAR[c.id] || 'mochi')) || HOLO_CARDS[0]
   // 卡面用我们角色的中文名与关系，视觉（图/框/稀有度）沿用全息卡池，背面同步展示该角色真实人设。
   const card = {
@@ -112,6 +121,8 @@ export default function DetailPage() {
   const [selectedBondMember, setSelectedBondMember] = React.useState(() => c.groupCast?.[0]?.name || '')
   const [shortCodeCopied, setShortCodeCopied] = React.useState(false)
   const [shortCodeHint, setShortCodeHint] = React.useState('')
+  const shortCodeTimer = React.useRef(null)
+  const shortCodeRequest = React.useRef(0)
   const [posterOpen, setPosterOpen] = React.useState(false)
   const [showReportModal, setShowReportModal] = React.useState(false)
   const [reportReason, setReportReason] = React.useState('other')
@@ -119,24 +130,86 @@ export default function DetailPage() {
   const [reportStatus, setReportStatus] = React.useState(null)
   const [liveMcpInfo, setLiveMcpInfo] = React.useState(() => getLiveMcpInfo())
 
-  // 挂载时同步服务端数据：角色详情 / 专属羁绊档案 / 成就图鉴
   React.useEffect(() => {
-    let cancelled = false
-    const safe = p =>
-      Promise.resolve(p)
-        .then(() => {
-          if (!cancelled) setPersonaRevision(v => v + 1)
-        })
-        .catch(() => {
-          // 离线时保持本地档案
-        })
-
-    safe(fetchPersonaDetailFromApi(id))
-    safe(syncBondFromApi(id))
-    safe(syncAchievementsFromApi())
-
+    let active = true
+    let lastSessionKey = getSessionKey()
+    let syncId = 0
+    const refreshView = () => {
+      setPersonaRevision(v => v + 1)
+      setBondRevision(v => v + 1)
+      setLiveMcpInfo(getLiveMcpInfo())
+    }
+    const sync = () => {
+      const startKey = getSessionKey()
+      const request = ++syncId
+      Promise.allSettled([
+        fetchPersonaDetailFromApi(id),
+        syncBondFromApi(id),
+        syncAchievementsFromApi(),
+      ]).then(() => {
+        if (active && request === syncId && startKey === getSessionKey()) refreshView()
+      })
+    }
+    const onSession = () => {
+      const nextKey = getSessionKey()
+      if (nextKey === lastSessionKey) return
+      lastSessionKey = nextKey
+      shortCodeRequest.current += 1
+      setShortCodeHint('')
+      setShortCodeCopied(false)
+      setMemory('')
+      setSelTag([])
+      setPosterOpen(false)
+      setShowPrompt(false)
+      setShowMcpModal(false)
+      setShowReportModal(false)
+      setReportDetail('')
+      setReportStatus(null)
+      refreshView()
+      sync()
+    }
+    const onBootstrap = event => {
+      if (event.detail?.sessionKey !== getSessionKey()) return
+      refreshView()
+      sync()
+    }
+    const onPersonas = event => {
+      if (event.detail?.id && event.detail.id !== id) return
+      refreshView()
+      // 详情请求与删除都已更新缓存，避免重新抓取自身结果或恢复刚删除的角色。
+      if (!['detail', 'delete'].includes(event.detail?.source)) sync()
+    }
+    const onStorage = event => {
+      if ([SESSION_TOKEN_KEY, PENDING_LOGOUT_KEY, null].includes(event.key)) onSession()
+      if (event.key === PERSONA_DELETION_LEDGER_KEY) {
+        refreshView()
+        return
+      }
+      const apiCache = [API_PERSONAS_CACHE_KEY, API_PERSONA_DETAIL_CACHE_KEY].includes(event.key)
+      const localCache = [LOCAL_DRAFT_PERSONAS_KEY, PUBLISHED_PERSONAS_KEY, USER_INFO_KEY].includes(event.key) || event.key?.startsWith(`${USER_INFO_KEY}:`)
+      if (!apiCache && !localCache) return
+      refreshView()
+      if (!event.newValue) return
+      try {
+        const incoming = JSON.parse(event.newValue)
+        if (apiCache && ['detail', 'delete'].includes(incoming?.source)) return
+        if (Array.isArray(incoming) && !incoming.some(item => item.id === id)) return
+        sync()
+      } catch {
+        // 忽略损坏的缓存记录。
+      }
+    }
+    window.addEventListener(PERSONAS_UPDATED_EVENT, onPersonas)
+    window.addEventListener(SESSION_CHANGED_EVENT, onSession)
+    window.addEventListener(API_BOOTSTRAP_EVENT, onBootstrap)
+    window.addEventListener('storage', onStorage)
+    sync()
     return () => {
-      cancelled = true
+      active = false
+      window.removeEventListener(PERSONAS_UPDATED_EVENT, onPersonas)
+      window.removeEventListener(SESSION_CHANGED_EVENT, onSession)
+      window.removeEventListener(API_BOOTSTRAP_EVENT, onBootstrap)
+      window.removeEventListener('storage', onStorage)
     }
   }, [id])
 
@@ -146,6 +219,15 @@ export default function DetailPage() {
     setPosition(0)
     setSelectedBondMember(c.groupCast?.[0]?.name || '')
   }, [id, c])
+
+  React.useEffect(() => {
+    setShortCodeHint('')
+    setShortCodeCopied(false)
+    return () => {
+      shortCodeRequest.current += 1
+      clearTimeout(shortCodeTimer.current)
+    }
+  }, [id])
 
   React.useEffect(() => {
     const sync = () => setBondRevision(v => v + 1)
@@ -165,6 +247,7 @@ export default function DetailPage() {
   )
 
   const copyShortCode = async () => {
+    const request = ++shortCodeRequest.current
     const code = getShortCode(c)
     const text = `管我一下 ${code}`
     let ok = false
@@ -173,9 +256,12 @@ export default function DetailPage() {
     } catch {
       ok = false
     }
+    if (request !== shortCodeRequest.current) return
+    clearTimeout(shortCodeTimer.current)
+    setShortCodeHint(ok ? '' : `复制失败，请手动复制「${text}」`)
+    setShortCodeCopied(ok)
     if (ok) {
-      setShortCodeCopied(true)
-      setTimeout(() => setShortCodeCopied(false), 1800)
+      shortCodeTimer.current = setTimeout(() => setShortCodeCopied(false), 1800)
     }
   }
 
@@ -306,12 +392,21 @@ export default function DetailPage() {
     }
   }
 
+  const canUsePersona = () => persona && sessionKey === getSessionKey() && findCharacterById(id)
+
+  const startChat = () => {
+    if (!canUsePersona()) return
+    reactPersonaViaApi(id, 'use')
+    nav('/app/chat/' + id)
+  }
+
   const copy = () => {
+    if (!canUsePersona()) return
     copyText(fullPrompt)
     setCopied(true)
     setTimeout(() => setCopied(false), 1800)
-    // 复制 Prompt 视为一次领用
-    reactPersonaViaApi(c.id, 'use')
+    // 领用计数受审核状态限制，复制按当前详情页的可见性处理。
+    reactPersonaViaApi(id, 'use')
   }
 
   const copyWithMemory = () => {
@@ -336,6 +431,7 @@ export default function DetailPage() {
 
   /** 提交内容举报（POST /api/reports） */
   const handleSubmitReport = async () => {
+    const startKey = getSessionKey()
     try {
       const res = await apiRequest('/api/reports', {
         method: 'POST',
@@ -345,12 +441,16 @@ export default function DetailPage() {
           detail: reportDetail.trim().slice(0, 500),
         },
       })
+      if (getSessionKey() !== startKey) return
       setReportStatus({
         type: 'success',
         text: `已收到举报${res?.reportId ? `（工单 ${res.reportId}）` : ''}，运营会尽快核验处理。`,
       })
-      setTimeout(() => setShowReportModal(false), 1600)
+      setTimeout(() => {
+        if (getSessionKey() === startKey) setShowReportModal(false)
+      }, 1600)
     } catch (err) {
+      if (getSessionKey() !== startKey) return
       setReportStatus({
         type: 'error',
         text: err?.offline
@@ -358,6 +458,15 @@ export default function DetailPage() {
           : `举报提交失败：${err?.message || '请稍后重试'}`,
       })
     }
+  }
+
+  if (!persona) {
+    return (
+      <div className="p-6">
+        <p>当前无法查看此角色</p>
+        <Link to="/app">返回广场</Link>
+      </div>
+    )
   }
 
   return (
@@ -374,10 +483,7 @@ export default function DetailPage() {
             管我一下
           </div>
           <button
-            onClick={() => {
-              reactPersonaViaApi(c.id, 'use')
-              nav('/app/chat/' + c.id)
-            }}
+            onClick={startChat}
             className="text-sm font-semibold text-plum hover:opacity-80"
           >
             试聊 →
@@ -626,7 +732,7 @@ export default function DetailPage() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => nav('/app/chat/' + c.id)}
+                  onClick={startChat}
                   className="py-2.5 rounded-xl text-xs font-bold text-white inline-flex items-center justify-center gap-1.5 transition hover:opacity-90"
                   style={{ background: '#6a4bd0' }}
                 >
@@ -874,7 +980,7 @@ export default function DetailPage() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => nav('/app/chat/' + c.id)}
+                    onClick={startChat}
                     className="px-4 py-2 rounded-full text-xs font-bold inline-flex items-center gap-1.5 transition hover:opacity-90"
                     style={{ background: '#6a4bd0', color: '#fff' }}
                   >
@@ -1709,7 +1815,7 @@ export default function DetailPage() {
 
               <div className="grid sm:grid-cols-2 gap-3 mt-3">
                 <button
-                  onClick={() => nav('/app/chat/' + c.id)}
+                  onClick={startChat}
                   className="py-3.5 rounded-2xl font-bold inline-flex items-center justify-center gap-2 transition hover:opacity-90"
                   style={{ background: '#6a4bd0', color: '#fff' }}
                 >
@@ -1827,6 +1933,7 @@ export default function DetailPage() {
                   )
                 })}
               </div>
+              {shortCodeHint && <p role="status" className="mt-3 text-sm text-rose-600 select-text">{shortCodeHint}</p>}
               <div className="mt-5 grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <button
                   type="button"
@@ -1937,7 +2044,7 @@ export default function DetailPage() {
                   </button>
                 </div>
                 <span className="text-[11px] font-mono text-obsidian/45">
-                  Token: {liveMcpInfo.tokenMasked || '—'}
+                  Token: {liveMcpInfo?.tokenMasked || '—'}
                 </span>
               </div>
 

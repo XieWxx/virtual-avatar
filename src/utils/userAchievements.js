@@ -5,50 +5,22 @@
 // 前端绝不提供任何手工点亮成就的 REST 调用（成就只由外部 MCP unlock_achievement 写入）。
 import { CHARACTERS } from '../data'
 import { getPublishedPersonas } from './customPersonas'
-import { apiRequest, isBackendOnline, registerMcpEventHandler } from './apiClient'
+import { apiRequest, captureSessionSnapshot, isSessionSnapshotActive, readSessionCache, writeSessionCache, isBackendOnline, registerMcpEventHandler } from './apiClient'
 
 export const USER_ACHIEVEMENTS_STORAGE_KEY = 'guanwo_user_achievements_v1'
 export const ACHIEVEMENTS_UPDATED_EVENT = 'guanwo:achievements-updated'
 
-function getStorage() {
-  try {
-    if (typeof window === 'undefined') return null
-    return window.localStorage || null
-  } catch {
-    return null
-  }
+function readOverlay(snap) {
+  return readSessionCache(USER_ACHIEVEMENTS_STORAGE_KEY, snap)?.overlay || {}
 }
 
-function readOverlay() {
-  const storage = getStorage()
-  if (!storage) return {}
+function writeOverlay(overlay, snap) {
+  if (!writeSessionCache(USER_ACHIEVEMENTS_STORAGE_KEY, { overlay }, snap) || !isSessionSnapshotActive(snap)) return
   try {
-    const raw = storage.getItem(USER_ACHIEVEMENTS_STORAGE_KEY)
-    if (!raw) return {}
-    const parsed = JSON.parse(raw)
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
-  } catch {
-    return {}
-  }
-}
-
-function writeOverlay(overlay) {
-  const storage = getStorage()
-  if (!storage) return false
-  try {
-    storage.setItem(USER_ACHIEVEMENTS_STORAGE_KEY, JSON.stringify(overlay))
-  } catch {
-    // ignore storage quota errors in prototype
-    return false
-  }
-  try {
-    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
-      window.dispatchEvent(new CustomEvent(ACHIEVEMENTS_UPDATED_EVENT))
-    }
+    window.dispatchEvent(new CustomEvent(ACHIEVEMENTS_UPDATED_EVENT))
   } catch {
     // ignore
   }
-  return true
 }
 
 function mergeCharacterPool(publishedPersonas) {
@@ -67,19 +39,11 @@ function mergeCharacterPool(publishedPersonas) {
 
 export const SERVER_ACHIEVEMENTS_CACHE_KEY = 'guanwo_api_achievements_v1'
 
-function readServerAchievements() {
-  const storage = getStorage()
-  if (!storage) return { items: [], stats: null }
-  try {
-    const raw = storage.getItem(SERVER_ACHIEVEMENTS_CACHE_KEY)
-    if (!raw) return { items: [], stats: null }
-    const parsed = JSON.parse(raw)
-    return {
-      items: Array.isArray(parsed?.items) ? parsed.items : [],
-      stats: parsed?.stats || null,
-    }
-  } catch {
-    return { items: [], stats: null }
+function readServerAchievements(snap) {
+  const cached = readSessionCache(SERVER_ACHIEVEMENTS_CACHE_KEY, snap)
+  return {
+    items: Array.isArray(cached?.items) ? cached.items : [],
+    stats: cached?.stats || null,
   }
 }
 
@@ -88,13 +52,15 @@ function readServerAchievements() {
  * 注意：这里只做「读取 + 同步」，前端绝不提供任何手工点亮成就的 REST 调用。
  */
 export async function syncAchievementsFromApi() {
-  if (!isBackendOnline()) return null
+  const snap = captureSessionSnapshot()
+  if (!isBackendOnline() || snap.pendingLogout) return null
   try {
-    const res = await apiRequest('/api/achievements')
+    const res = await apiRequest('/api/achievements', { sessionSnapshot: snap })
+    if (!isSessionSnapshotActive(snap)) return null
     const items = Array.isArray(res.items) ? res.items : []
 
     // 1) 已解锁成就写入覆盖层（以当前账号服务端返回为准，避免跨账号残留）
-    const prevOverlay = readOverlay()
+    const prevOverlay = readOverlay(snap)
     const overlay = {}
     items.forEach(item => {
       if (!item?.id || !item.unlocked) return
@@ -110,21 +76,14 @@ export async function syncAchievementsFromApi() {
         updatedAt: new Date().toISOString(),
       }
     })
-    writeOverlay(overlay)
+    writeOverlay(overlay, snap)
+    if (!isSessionSnapshotActive(snap)) return null
 
     // 2) 全量图鉴缓存（供广场种子角色等本地没有的角色也能展示成就）
-    const storage = getStorage()
-    if (storage) {
-      try {
-        storage.setItem(
-          SERVER_ACHIEVEMENTS_CACHE_KEY,
-          JSON.stringify({ items, stats: res.stats || null, updatedAt: new Date().toISOString() })
-        )
-      } catch {
-        // ignore
-      }
-    }
-    return items
+    writeSessionCache(SERVER_ACHIEVEMENTS_CACHE_KEY, {
+      items, stats: res.stats || null, updatedAt: new Date().toISOString(),
+    }, snap)
+    return isSessionSnapshotActive(snap) ? items : null
   } catch {
     return null
   }
@@ -135,7 +94,8 @@ export async function syncAchievementsFromApi() {
  * 每条记录补充 charId / charName / charGrad / charCover / isCustomChar / playMode / scale 字段。
  */
 export function getAllMergedAchievements(publishedPersonas) {
-  const overlay = readOverlay()
+  const snap = captureSessionSnapshot()
+  const overlay = readOverlay(snap)
   const pool = mergeCharacterPool(publishedPersonas)
   const seenAch = new Set()
   const list = []
@@ -169,7 +129,7 @@ export function getAllMergedAchievements(publishedPersonas) {
   })
 
   // 服务端图鉴补充本地角色池里没有的角色（例如广场种子卡 h1~h11）
-  const server = readServerAchievements()
+  const server = readServerAchievements(snap)
   server.items.forEach(ach => {
     if (!ach || !ach.id || seenAch.has(ach.id)) return
     seenAch.add(ach.id)
@@ -195,7 +155,7 @@ export function getAllMergedAchievements(publishedPersonas) {
     list.push(merged)
   })
 
-  return list
+  return isSessionSnapshotActive(snap) ? list : []
 }
 
 /** 按角色 id 获取该角色的成就列表（已合并覆盖层）。 */
@@ -215,8 +175,9 @@ export function findAchievementById(achId) {
  * payload: { unlockedAt?, client?, quote?, monologue?, condition? }
  */
 export function unlockAchievementFromMcp(achId, payload = {}) {
+  const snap = captureSessionSnapshot()
   if (!achId) return null
-  const overlay = readOverlay()
+  const overlay = readOverlay(snap)
   const prev = overlay[achId] && typeof overlay[achId] === 'object' ? overlay[achId] : {}
   const now = new Date()
   const unlockedAt =
@@ -240,15 +201,17 @@ export function unlockAchievementFromMcp(achId, payload = {}) {
   }
   if (payload.condition) record.condition = payload.condition
   overlay[achId] = record
-  writeOverlay(overlay)
+  writeOverlay(overlay, snap)
+  if (!isSessionSnapshotActive(snap)) return null
   return findAchievementById(achId) || { ...record, id: achId, charId: payload.charId || '' }
 }
 
 /* ---------------- 实时事件：外部 MCP 解锁成就 → 同步覆盖层 ---------------- */
 
 registerMcpEventHandler('achievement_unlocked', payload => {
+  const snap = captureSessionSnapshot()
   if (!payload?.achievementId) return
-  const overlay = readOverlay()
+  const overlay = readOverlay(snap)
   const prev = overlay[payload.achievementId] && typeof overlay[payload.achievementId] === 'object'
     ? overlay[payload.achievementId]
     : {}
@@ -261,5 +224,5 @@ registerMcpEventHandler('achievement_unlocked', payload => {
     monologue: payload.monologue ?? prev.monologue ?? '',
     updatedAt: new Date().toISOString(),
   }
-  writeOverlay(overlay)
+  writeOverlay(overlay, snap)
 })

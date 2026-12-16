@@ -7,7 +7,7 @@
 // - syncAgentStatusFromApi() 读取 GET /api/mcp/status 的真实接入状态（客户端名 / 传输协议 / 最近时间）。
 // - resolveShortCodeViaApi(code) 反查 GET /api/short-codes/:code。
 // - 服务端下发的 shortCode 会写回 guanwo_persona_short_codes_v1，与本地确定性算法同源。
-import { apiRequest, isBackendOnline, registerMcpEventHandler, writeLiveMcpInfo } from './apiClient'
+import { apiRequest, captureSessionSnapshot, isSessionSnapshotActive, readSessionCache, writeSessionCache, isBackendOnline, registerMcpEventHandler, writeLiveMcpInfo } from './apiClient'
 
 export const CODE_STORAGE_KEY = 'guanwo_persona_short_codes_v1'
 export const AGENT_CONNECTION_STORAGE_KEY = 'guanwo_agent_connection_v1'
@@ -158,7 +158,7 @@ export function parseShortCommand(text) {
 /* ---------------- Agent 接入状态（全局持久化，原型模拟 + 后端真实状态） ---------------- */
 
 export function getAgentConnection() {
-  const raw = readJson(AGENT_CONNECTION_STORAGE_KEY, null)
+  const raw = readSessionCache(AGENT_CONNECTION_STORAGE_KEY, captureSessionSnapshot())?.value
   return {
     connected: Boolean(raw?.connected),
     connectedAt: raw?.connectedAt || '',
@@ -175,6 +175,7 @@ export function isAgentConnected() {
 }
 
 export function setAgentConnected(connected, meta = {}) {
+  const snap = captureSessionSnapshot()
   const next = connected
     ? {
         connected: true,
@@ -194,8 +195,7 @@ export function setAgentConnected(connected, meta = {}) {
         lastPersonaId: '',
         lastSeenAt: null,
       }
-  writeJson(AGENT_CONNECTION_STORAGE_KEY, next)
-  dispatchAccessEvent()
+  if (writeSessionCache(AGENT_CONNECTION_STORAGE_KEY, { value: next }, snap)) dispatchAccessEvent()
   return next
 }
 
@@ -207,19 +207,21 @@ export function resetAgentConnection() {
  * 读取服务端真实 MCP 接入状态（客户端名 / 传输协议 / 最近活跃时间）。
  * 离线时静默跳过，保留本地演示标志。
  */
-export async function syncAgentStatusFromApi() {
-  if (!isBackendOnline()) return null
+export async function syncAgentStatusFromApi(isLive = () => true) {
+  const snap = captureSessionSnapshot()
+  if (!isBackendOnline() || snap.pendingLogout || !isLive()) return null
   try {
-    const res = await apiRequest('/api/mcp/status')
-    applyAgentStatus(res)
-    return res
+    const res = await apiRequest('/api/mcp/status', { sessionSnapshot: snap })
+    if (!isSessionSnapshotActive(snap) || !isLive()) return null
+    return applyAgentStatus(res, snap, isLive) ? res : null
   } catch {
     return null
   }
 }
 
 /** 把服务端 MCP 状态写入本地连接缓存并广播 */
-export function applyAgentStatus(res) {
+export function applyAgentStatus(res, snap = captureSessionSnapshot(), isLive = () => true) {
+  if (snap.pendingLogout || !isSessionSnapshotActive(snap) || !isLive()) return null
   if (!res || typeof res !== 'object') return getAgentConnection()
   const next = {
     connected: Boolean(res.connected),
@@ -230,7 +232,9 @@ export function applyAgentStatus(res) {
     lastPersonaId: res.lastPersonaId || '',
     lastSeenAt: res.lastSeenAt || null,
   }
-  writeJson(AGENT_CONNECTION_STORAGE_KEY, next)
+  if (!isSessionSnapshotActive(snap) || !isLive()) return null
+  writeSessionCache(AGENT_CONNECTION_STORAGE_KEY, { value: next }, snap)
+  if (!isSessionSnapshotActive(snap) || !isLive()) return null
   if (res.endpoint || res.httpEndpoint) {
     writeLiveMcpInfo({
       endpoint: res.endpoint,
@@ -241,8 +245,9 @@ export function applyAgentStatus(res) {
       lastTransport: res.lastTransport,
       lastPersonaId: res.lastPersonaId,
       lastSeenAt: res.lastSeenAt,
-    })
+    }, snap)
   }
+  if (!isSessionSnapshotActive(snap) || !isLive()) return null
   dispatchAccessEvent()
   return next
 }
@@ -270,7 +275,7 @@ export async function resolveShortCodeViaApi(code) {
 
 /* ---------------- 实时事件：MCP 接入状态变化 ---------------- */
 
-registerMcpEventHandler('mcp_status', payload => {
+registerMcpEventHandler('mcp_status', (payload, snap) => {
   if (!payload || typeof payload !== 'object') return
   applyAgentStatus({
     connected: payload.connected,
@@ -278,7 +283,7 @@ registerMcpEventHandler('mcp_status', payload => {
     lastTransport: payload.lastTransport,
     lastPersonaId: payload.lastPersonaId,
     lastSeenAt: payload.lastSeenAt,
-  })
+  }, snap)
 })
 
 /* ---------------- 剪贴板小工具（带降级方案） ---------------- */

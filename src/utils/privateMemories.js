@@ -4,53 +4,26 @@
 // 后端对接（阶段二）：在线时以服务端为真源（GET/POST/PATCH/DELETE /api/memories/:personaId），
 // 离线时静默回退 localStorage。同步读函数签名与 PRIVATE_MEMORIES_EVENT 广播保持不变。
 import { getAllUserBonds } from './userBonds'
-import { apiRequest, isBackendOnline, isOfflineError } from './apiClient'
+import { apiRequest, captureSessionSnapshot, isSessionSnapshotActive, readSessionCache, writeSessionCache, isBackendOnline } from './apiClient'
 
 export const PRIVATE_MEMORIES_STORAGE_KEY = 'guanwo_private_memories_v1'
 export const PRIVATE_MEMORIES_EVENT = 'guanwo:private-memories-updated'
 export const PRIVATE_MEMORY_MAX_LENGTH = 200
 const MAX_ITEMS_PER_CHARACTER = 80
 
-function getStorage() {
-  try {
-    if (typeof window === 'undefined') return null
-    return window.localStorage || null
-  } catch {
-    return null
-  }
+function readStore(snap) {
+  const items = readSessionCache(PRIVATE_MEMORIES_STORAGE_KEY, snap)?.items
+  return items && typeof items === 'object' && !Array.isArray(items) ? items : {}
 }
 
-function readStore() {
-  const storage = getStorage()
-  if (!storage) return {}
-  try {
-    const raw = storage.getItem(PRIVATE_MEMORIES_STORAGE_KEY)
-    if (!raw) return {}
-    const parsed = JSON.parse(raw)
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
-  } catch {
-    return {}
-  }
+function writeStoreRaw(store, snap) {
+  return writeSessionCache(PRIVATE_MEMORIES_STORAGE_KEY, { items: store }, snap)
 }
 
-function writeStoreRaw(store) {
-  const storage = getStorage()
-  if (!storage) return false
+function writeStoreAndNotify(store, snap) {
+  if (!writeStoreRaw(store, snap) || !isSessionSnapshotActive(snap)) return
   try {
-    storage.setItem(PRIVATE_MEMORIES_STORAGE_KEY, JSON.stringify(store))
-    return true
-  } catch {
-    // 原型里忽略存储配额错误
-    return false
-  }
-}
-
-function writeStoreAndNotify(store) {
-  if (!writeStoreRaw(store)) return
-  try {
-    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
-      window.dispatchEvent(new CustomEvent(PRIVATE_MEMORIES_EVENT))
-    }
+    window.dispatchEvent(new CustomEvent(PRIVATE_MEMORIES_EVENT))
   } catch {
     // ignore
   }
@@ -74,13 +47,13 @@ function sortMemoriesDesc(list) {
 }
 
 /** 把服务端记忆列表覆盖写入本地缓存并广播事件 */
-function applyServerMemories(personaId, items) {
-  if (!personaId) return []
-  const store = readStore()
+function applyServerMemories(personaId, items, snap) {
+  if (!personaId || !isSessionSnapshotActive(snap)) return null
+  const store = readStore(snap)
   const list = Array.isArray(items) ? items : []
   store[personaId] = list
-  writeStoreAndNotify(store)
-  return sortMemoriesDesc(list)
+  writeStoreAndNotify(store, snap)
+  return isSessionSnapshotActive(snap) ? sortMemoriesDesc(list) : null
 }
 
 /**
@@ -88,12 +61,13 @@ function applyServerMemories(personaId, items) {
  * @param {string} personaId
  */
 export async function syncPrivateMemories(personaId) {
-  if (!personaId || !isBackendOnline()) return null
+  const snap = captureSessionSnapshot()
+  if (!personaId || !isBackendOnline() || snap.pendingLogout) return null
   try {
-    const res = await apiRequest(`/api/memories/${encodeURIComponent(personaId)}`)
-    return applyServerMemories(personaId, res.items)
-  } catch (err) {
-    if (isOfflineError(err)) return null
+    const res = await apiRequest(`/api/memories/${encodeURIComponent(personaId)}`, { sessionSnapshot: snap })
+    if (!isSessionSnapshotActive(snap)) return null
+    return applyServerMemories(personaId, res.items, snap)
+  } catch {
     return null
   }
 }
@@ -115,7 +89,7 @@ function buildSeedMemories(character) {
     }))
 }
 
-function getOrInitList(character, store, { persistSeeds = false } = {}) {
+function getOrInitList(character, store, snap, { persistSeeds = false } = {}) {
   const id = character?.id
   if (!id) return { list: [], initialized: false }
   if (Array.isArray(store[id])) {
@@ -125,7 +99,7 @@ function getOrInitList(character, store, { persistSeeds = false } = {}) {
   if (seeds.length > 0) {
     if (persistSeeds) {
       store[id] = seeds
-      writeStoreRaw(store)
+      writeStoreRaw(store, snap)
     }
     return { list: seeds, initialized: true }
   }
@@ -136,28 +110,29 @@ function getOrInitList(character, store, { persistSeeds = false } = {}) {
  * 读取某角色的私人记忆。
  * 若本地暂无该角色记录且 character.memories 存在，则以 source: 'seed' 冷启动兜底并落盘（不派发事件，避免渲染期循环）。
  */
-export function getPrivateMemories(character) {
+export function getPrivateMemories(character, snap = captureSessionSnapshot()) {
   if (!character?.id) return []
-  const store = readStore()
+  const store = readStore(snap)
   if (Array.isArray(store[character.id])) {
     return sortMemoriesDesc(store[character.id])
   }
   const seeds = buildSeedMemories(character)
   if (seeds.length > 0) {
     store[character.id] = seeds
-    writeStoreRaw(store)
-    return sortMemoriesDesc(seeds)
+    writeStoreRaw(store, snap)
+    return isSessionSnapshotActive(snap) ? sortMemoriesDesc(seeds) : []
   }
   return []
 }
 
 /** 新增一条私人记忆，返回该角色最新的记忆列表（新→旧）。 */
 export function addPrivateMemory(character, content, memberName = '') {
+  const snap = captureSessionSnapshot()
   if (!character?.id) return []
   const text = normalizeContent(content)
-  if (!text) return getPrivateMemories(character)
-  const store = readStore()
-  const { list } = getOrInitList(character, store, { persistSeeds: true })
+  if (!text) return getPrivateMemories(character, snap)
+  const store = readStore(snap)
+  const { list } = getOrInitList(character, store, snap, { persistSeeds: true })
   const now = new Date().toISOString()
   const item = {
     id: makeMemoryId('mem'),
@@ -170,18 +145,19 @@ export function addPrivateMemory(character, content, memberName = '') {
   if (member) item.memberName = member
   const next = [item, ...list].slice(0, MAX_ITEMS_PER_CHARACTER)
   store[character.id] = next
-  writeStoreAndNotify(store)
-  syncAddMemoryToApi(character.id, text, member)
-  return sortMemoriesDesc(next)
+  writeStoreAndNotify(store, snap)
+  syncAddMemoryToApi(character.id, text, member, snap)
+  return isSessionSnapshotActive(snap) ? sortMemoriesDesc(next) : []
 }
 
 /** 行内编辑一条私人记忆，返回最新列表。 */
 export function updatePrivateMemory(character, memoryId, content) {
-  if (!character?.id || !memoryId) return getPrivateMemories(character)
+  const snap = captureSessionSnapshot()
+  if (!character?.id || !memoryId) return getPrivateMemories(character, snap)
   const text = normalizeContent(content)
-  if (!text) return getPrivateMemories(character)
-  const store = readStore()
-  const { list } = getOrInitList(character, store, { persistSeeds: true })
+  if (!text) return getPrivateMemories(character, snap)
+  const store = readStore(snap)
+  const { list } = getOrInitList(character, store, snap, { persistSeeds: true })
   let changed = false
   const now = new Date().toISOString()
   const next = list.map(item => {
@@ -189,62 +165,66 @@ export function updatePrivateMemory(character, memoryId, content) {
     changed = true
     return { ...item, content: text, updatedAt: now }
   })
-  if (!changed) return sortMemoriesDesc(list)
+  if (!changed) return isSessionSnapshotActive(snap) ? sortMemoriesDesc(list) : []
   store[character.id] = next
-  writeStoreAndNotify(store)
-  syncUpdateMemoryToApi(character.id, memoryId, text)
-  return sortMemoriesDesc(next)
+  writeStoreAndNotify(store, snap)
+  syncUpdateMemoryToApi(character.id, memoryId, text, snap)
+  return isSessionSnapshotActive(snap) ? sortMemoriesDesc(next) : []
 }
 
 /** 删除一条私人记忆，返回最新列表（即使删空也不会重新生成 seed）。 */
 export function deletePrivateMemory(character, memoryId) {
-  if (!character?.id || !memoryId) return getPrivateMemories(character)
-  const store = readStore()
-  const { list } = getOrInitList(character, store, { persistSeeds: true })
+  const snap = captureSessionSnapshot()
+  if (!character?.id || !memoryId) return getPrivateMemories(character, snap)
+  const store = readStore(snap)
+  const { list } = getOrInitList(character, store, snap, { persistSeeds: true })
   const next = list.filter(item => item.id !== memoryId)
   store[character.id] = next
-  writeStoreAndNotify(store)
-  syncDeleteMemoryToApi(character.id, memoryId)
-  return sortMemoriesDesc(next)
+  writeStoreAndNotify(store, snap)
+  syncDeleteMemoryToApi(character.id, memoryId, snap)
+  return isSessionSnapshotActive(snap) ? sortMemoriesDesc(next) : []
 }
 
 /* ---------------- 服务端同步（在线时以服务端为真源） ---------------- */
 
-function syncAddMemoryToApi(personaId, content, memberName) {
-  if (!isBackendOnline()) return
+function syncAddMemoryToApi(personaId, content, memberName, snap) {
+  if (!isBackendOnline() || snap.pendingLogout || !isSessionSnapshotActive(snap)) return
   apiRequest(`/api/memories/${encodeURIComponent(personaId)}`, {
+    sessionSnapshot: snap,
     method: 'POST',
     body: { content, memberName: memberName || '' },
   })
     .then(res => {
-      if (res?.items) applyServerMemories(personaId, res.items)
+      if (res?.items && isSessionSnapshotActive(snap)) applyServerMemories(personaId, res.items, snap)
     })
     .catch(() => {
       // 离线 / 失败时保留本地乐观写入
     })
 }
 
-function syncUpdateMemoryToApi(personaId, memoryId, content) {
-  if (!isBackendOnline()) return
+function syncUpdateMemoryToApi(personaId, memoryId, content, snap) {
+  if (!isBackendOnline() || snap.pendingLogout || !isSessionSnapshotActive(snap)) return
   apiRequest(`/api/memories/${encodeURIComponent(personaId)}/${encodeURIComponent(memoryId)}`, {
+    sessionSnapshot: snap,
     method: 'PATCH',
     body: { content },
   })
     .then(res => {
-      if (res?.items) applyServerMemories(personaId, res.items)
+      if (res?.items && isSessionSnapshotActive(snap)) applyServerMemories(personaId, res.items, snap)
     })
     .catch(() => {
       // ignore
     })
 }
 
-function syncDeleteMemoryToApi(personaId, memoryId) {
-  if (!isBackendOnline()) return
+function syncDeleteMemoryToApi(personaId, memoryId, snap) {
+  if (!isBackendOnline() || snap.pendingLogout || !isSessionSnapshotActive(snap)) return
   apiRequest(`/api/memories/${encodeURIComponent(personaId)}/${encodeURIComponent(memoryId)}`, {
+    sessionSnapshot: snap,
     method: 'DELETE',
   })
     .then(res => {
-      if (res?.items) applyServerMemories(personaId, res.items)
+      if (res?.items && isSessionSnapshotActive(snap)) applyServerMemories(personaId, res.items, snap)
     })
     .catch(() => {
       // ignore
@@ -256,9 +236,10 @@ function syncDeleteMemoryToApi(personaId, memoryId) {
  * 返回：[{ character, personaId, name, memories, memoryCount, preview, updatedAt, hasBondRecord, bond }]
  */
 export function getPrivateMemoryCharacters(allCharacters = []) {
+  const snap = captureSessionSnapshot()
   if (!Array.isArray(allCharacters)) return []
-  const store = readStore()
-  const bondStore = getAllUserBonds() || {}
+  const store = readStore(snap)
+  const bondStore = getAllUserBonds(snap) || {}
   const seen = new Set()
   const entries = []
 
@@ -270,7 +251,7 @@ export function getPrivateMemoryCharacters(allCharacters = []) {
     const hasBondRecord = Boolean(bondRec)
     if (!hasLocalMemories && !hasBondRecord) return
     seen.add(character.id)
-    const memories = getPrivateMemories(character)
+    const memories = getPrivateMemories(character, snap)
     const latest = memories[0] || null
     entries.push({
       character,
@@ -285,5 +266,6 @@ export function getPrivateMemoryCharacters(allCharacters = []) {
     })
   })
 
+  if (!isSessionSnapshotActive(snap)) return []
   return entries.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))
 }

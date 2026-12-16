@@ -223,7 +223,7 @@ export function corsMiddleware(req, res, ctx, next) {
     res.setHeader('Access-Control-Allow-Credentials', 'true')
   }
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS')
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,X-Admin-Key,X-Session-Token,Mcp-Session-Id,Mcp-Protocol-Version')
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,X-Admin-Key,X-Session-Token,X-Session-Cleared,Mcp-Session-Id,Mcp-Protocol-Version')
   res.setHeader('Access-Control-Expose-Headers', 'X-Session-Token,X-Auth-Mode,Mcp-Session-Id')
   if (req.method === 'OPTIONS') {
     res.writeHead(204)

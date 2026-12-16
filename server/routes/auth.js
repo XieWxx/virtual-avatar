@@ -39,7 +39,7 @@ function publicUser(user) {
     socialLinks = {}
   }
   return {
-    id: user.id,
+    id: user.id ?? user.user_id,
     email: user.email || null,
     nickname: user.nickname || '旅人',
     role: user.role,
@@ -160,14 +160,14 @@ export function registerAuthRoutes(router) {
       throw errors.validation('purpose 必须是 register / login / reset_password')
     }
 
-    const emailLimit = consume(`email-code:mail:${email}`, RULES.emailCodeEmail.capacity, RULES.emailCodeEmail.refillMs)
+    const emailLimit = consume(`email-code:mail:${purpose}:${email}`, RULES.emailCodeEmail.capacity, RULES.emailCodeEmail.refillMs)
     if (!emailLimit.allowed) throw errors.rateLimited('该邮箱 60 秒内已发送过验证码，请稍后再试')
 
     const existing = ctx.db.get('SELECT id FROM users WHERE email = ?', email)
     if (purpose === 'register' && existing) throw errors.conflict('该邮箱已注册，请直接登录')
     if (purpose !== 'register' && !existing) throw errors.notFound('该邮箱尚未注册')
 
-    // 冷却期复查（同邮箱 60 秒一次）
+    // 冷却期复查（同邮箱同用途 60 秒一次）
     const recent = ctx.db.get(
       `SELECT created_at FROM email_verifications WHERE email = ? AND purpose = ?
         ORDER BY created_at DESC LIMIT 1`,
@@ -224,7 +224,7 @@ export function registerAuthRoutes(router) {
       throw errors.validation('验证码已过期，请重新获取')
     }
     if (Number(verification.attempts) >= 5) {
-      throw errors.validation('验证码错误次数过多，请重新获取验证码')
+      throw errors.rateLimited('验证码错误次数过多，请重新获取验证码')
     }
     if (sha256(`${email}:register:${code}`) !== verification.code_hash) {
       ctx.db.run('UPDATE email_verifications SET attempts = attempts + 1 WHERE id = ?', verification.id)

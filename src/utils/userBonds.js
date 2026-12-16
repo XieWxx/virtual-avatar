@@ -9,7 +9,7 @@
 // - resetUserBond() 同步调用 POST /api/bonds/:id/reset。
 // - 保持既有同步读函数签名与 CustomEvent 广播机制不变。
 
-import { apiRequest, getCurrentUser, isOfflineError, isBackendOnline } from './apiClient'
+import { apiRequest, captureSessionSnapshot, isSessionSnapshotActive, readSessionCache, writeSessionCache, getCurrentUser, isOfflineError, isBackendOnline } from './apiClient'
 
 export const USER_BONDS_STORAGE_KEY = 'guanwo_user_bonds_v1'
 export const BONDS_UPDATED_EVENT = 'guanwo:bonds-updated'
@@ -352,7 +352,7 @@ function buildInitialMemberValues(schema, member, idx) {
   return base
 }
 
-function createInitialBondRecord(character) {
+function createInitialBondRecord(character, snap) {
   const schema = getEffectiveBondSchema(character)
   const metrics = {}
   schema.forEach(m => {
@@ -366,7 +366,7 @@ function createInitialBondRecord(character) {
   }
   return {
     personaId: character.id,
-    userId: getCurrentUser()?.id || 'u_9f2a8c',
+    userId: getCurrentUser(snap)?.id || 'u_9f2a8c',
     metrics,
     memberMetrics,
     moodTag: character.relationshipStage || '已对齐开场状态',
@@ -377,36 +377,30 @@ function createInitialBondRecord(character) {
   }
 }
 
-function readBondStore() {
-  try {
-    const raw = window.localStorage.getItem(USER_BONDS_STORAGE_KEY)
-    if (!raw) return {}
-    const parsed = JSON.parse(raw)
-    return parsed && typeof parsed === 'object' ? parsed : {}
-  } catch {
-    return {}
-  }
+function readBondStore(snap) {
+  return readSessionCache(USER_BONDS_STORAGE_KEY, snap)?.bonds || {}
 }
 
-function writeBondStore(store) {
+function writeBondStore(store, snap) {
+  if (!writeSessionCache(USER_BONDS_STORAGE_KEY, { bonds: store }, snap) || !isSessionSnapshotActive(snap)) return
   try {
-    window.localStorage.setItem(USER_BONDS_STORAGE_KEY, JSON.stringify(store))
     window.dispatchEvent(new CustomEvent(BONDS_UPDATED_EVENT))
   } catch {
-    // ignore storage quota errors in prototype
+    // ignore
   }
 }
 
 /** 把服务端 bond 视图写入本地缓存（结构与前端完全一致），并派发广播事件 */
-function applyServerBond(bond) {
+function applyServerBond(bond, snap) {
+  if (snap.pendingLogout || !isSessionSnapshotActive(snap)) return null
   if (!bond || !bond.personaId) return null
-  const store = readBondStore()
+  const store = readBondStore(snap)
   const rawPrev = store[bond.personaId] || {}
   const sameUser = !bond.userId || !rawPrev.userId || rawPrev.userId === bond.userId
   const prev = sameUser ? rawPrev : {}
   store[bond.personaId] = {
     ...prev,
-    userId: bond.userId || prev.userId || getCurrentUser()?.id || 'u_9f2a8c',
+    userId: bond.userId || prev.userId || getCurrentUser(snap)?.id || 'u_9f2a8c',
     personaId: bond.personaId,
     metrics: bond.metrics && typeof bond.metrics === 'object' ? bond.metrics : prev.metrics || {},
     memberMetrics:
@@ -416,8 +410,8 @@ function applyServerBond(bond) {
     eventLogs: Array.isArray(bond.eventLogs) ? bond.eventLogs : prev.eventLogs || [],
     updatedAt: bond.updatedAt || new Date().toISOString(),
   }
-  writeBondStore(store)
-  return store[bond.personaId]
+  writeBondStore(store, snap)
+  return isSessionSnapshotActive(snap) ? store[bond.personaId] : null
 }
 
 /**
@@ -425,11 +419,13 @@ function applyServerBond(bond) {
  * @returns {Promise<object|null>} 全部羁绊记录
  */
 export async function syncAllBondsFromApi() {
-  if (!isBackendOnline()) return null
+  const snap = captureSessionSnapshot()
+  if (!isBackendOnline() || snap.pendingLogout) return null
   try {
-    const res = await apiRequest('/api/bonds')
+    const res = await apiRequest('/api/bonds', { sessionSnapshot: snap })
+    if (!isSessionSnapshotActive(snap)) return null
     const items = Array.isArray(res.items) ? res.items : []
-    const prevStore = readBondStore()
+    const prevStore = readBondStore(snap)
     const nextStore = {}
     items.forEach(bond => {
       if (!bond?.personaId) return
@@ -438,7 +434,7 @@ export async function syncAllBondsFromApi() {
       const prev = sameUser ? rawPrev : {}
       nextStore[bond.personaId] = {
         ...prev,
-        userId: bond.userId || prev.userId || getCurrentUser()?.id || 'u_9f2a8c',
+        userId: bond.userId || prev.userId || getCurrentUser(snap)?.id || 'u_9f2a8c',
         personaId: bond.personaId,
         metrics: bond.metrics || {},
         memberMetrics: bond.memberMetrics || {},
@@ -448,8 +444,8 @@ export async function syncAllBondsFromApi() {
         updatedAt: bond.updatedAt || new Date().toISOString(),
       }
     })
-    writeBondStore(nextStore)
-    return nextStore
+    writeBondStore(nextStore, snap)
+    return isSessionSnapshotActive(snap) ? nextStore : null
   } catch (err) {
     if (isOfflineError(err)) return null
     return null
@@ -460,24 +456,28 @@ export async function syncAllBondsFromApi() {
  * 拉取单个角色的羁绊档案并回写本地缓存（离线时静默跳过）。
  * @param {string} personaId
  */
-export async function syncBondFromApi(personaId) {
-  if (!personaId || !isBackendOnline()) return null
+export async function syncBondFromApi(personaId, isLive = () => true) {
+  const snap = captureSessionSnapshot()
+  if (!personaId || !isBackendOnline() || snap.pendingLogout || !isLive()) return null
   try {
-    const res = await apiRequest(`/api/bonds/${encodeURIComponent(personaId)}`)
-    return applyServerBond(res.bond)
+    const res = await apiRequest(`/api/bonds/${encodeURIComponent(personaId)}`, { sessionSnapshot: snap })
+    if (!isSessionSnapshotActive(snap) || !isLive()) return null
+    return applyServerBond(res.bond, snap)
   } catch (err) {
     if (isOfflineError(err)) return null
     return null
   }
 }
 
-export function getUserBond(character) {
+export function getUserBond(character, snap = captureSessionSnapshot()) {
   if (!character) return null
-  const store = readBondStore()
+  const store = readBondStore(snap)
+  if (!isSessionSnapshotActive(snap)) return null
   const existing = store[character.id]
   const schema = getEffectiveBondSchema(character)
   if (!existing) {
-    return createInitialBondRecord(character)
+    const fresh = createInitialBondRecord(character, snap)
+    return isSessionSnapshotActive(snap) ? fresh : null
   }
   // 确保任何新增字段与群像成员都有默认补齐，且只保留 schema 启用的字段
   const metrics = {}
@@ -503,24 +503,25 @@ export function getUserBond(character) {
   }
 }
 
-export function getAllUserBonds() {
-  return readBondStore()
+export function getAllUserBonds(snap = captureSessionSnapshot()) {
+  return readBondStore(snap)
 }
 
 export function resetUserBond(character) {
   if (!character) return null
-  const store = readBondStore()
+  const snap = captureSessionSnapshot()
+  const store = readBondStore(snap)
   const prevReset = store[character.id]?.resetCount || 0
-  const fresh = createInitialBondRecord(character)
+  const fresh = createInitialBondRecord(character, snap)
   fresh.resetCount = prevReset + 1
   store[character.id] = fresh
-  writeBondStore(store)
+  writeBondStore(store, snap)
   // 后端在线时同步二周目 reset（服务端为真源，回包覆盖本地缓存）
-  if (isBackendOnline()) {
-    apiRequest(`/api/bonds/${encodeURIComponent(character.id)}/reset`, { method: 'POST', body: {} })
+  if (isBackendOnline() && isSessionSnapshotActive(snap) && !snap.pendingLogout) {
+    apiRequest(`/api/bonds/${encodeURIComponent(character.id)}/reset`, { sessionSnapshot: snap, method: 'POST', body: {} })
       .then(res => {
-        if (res?.bond) {
-          const next = applyServerBond(res.bond)
+        if (res?.bond && isSessionSnapshotActive(snap) && !snap.pendingLogout) {
+          const next = applyServerBond(res.bond, snap)
           if (next) next.resetCount = prevReset + 1
         }
       })
@@ -528,15 +529,17 @@ export function resetUserBond(character) {
         // 离线 / 失败时保持本地重置结果
       })
   }
-  return fresh
+  return isSessionSnapshotActive(snap) ? fresh : null
 }
 
 // 仅模拟外部 MCP 工具在对话前后静默回调，不暴露任何玩家手动编辑入口
-export function applySilentMcpTurn(character, { userText = '', memberName = '' } = {}) {
-  if (!character) return null
+export function applySilentMcpTurn(character, { userText = '', memberName = '', isLive = () => true } = {}) {
+  if (!character || !isLive()) return null
+  const snap = captureSessionSnapshot()
   const schema = getEffectiveBondSchema(character)
   const enabledKeys = new Set(schema.map(m => m.key))
-  const current = getUserBond(character)
+  const current = getUserBond(character, snap)
+  if (!current) return null
   const text = String(userText || '').trim()
 
   const deltas = {}
@@ -663,26 +666,28 @@ export function applySilentMcpTurn(character, { userText = '', memberName = '' }
     updatedAt: new Date().toISOString(),
   }
 
-  const store = readBondStore()
+  const store = readBondStore(snap)
   store[character.id] = updated
-  writeBondStore(store)
+  if (!isLive()) return null
+  writeBondStore(store, snap)
 
   // 后端在线时静默调用站内静默回合接口：只传语义文本，绝不传 deltas / metrics。
   // 服务端返回的 bond 为真源，回包覆盖本地缓存。
-  if (isBackendOnline()) {
+  if (isBackendOnline() && isLive() && isSessionSnapshotActive(snap) && !snap.pendingLogout) {
     apiRequest(`/api/bonds/${encodeURIComponent(character.id)}/silent-turn`, {
+      sessionSnapshot: snap,
       method: 'POST',
       body: { userText: text, memberName: String(memberName || '') },
     })
       .then(res => {
-        if (res?.bond) applyServerBond(res.bond)
+        if (res?.bond && isLive() && isSessionSnapshotActive(snap) && !snap.pendingLogout) applyServerBond(res.bond, snap)
       })
       .catch(() => {
         // 离线 / 失败时保留本地计算结果
       })
   }
 
-  return updated
+  return isSessionSnapshotActive(snap) ? updated : null
 }
 
 export function deriveBondChemistry(metrics = {}, scale = '') {

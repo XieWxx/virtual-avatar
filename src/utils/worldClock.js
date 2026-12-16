@@ -6,7 +6,7 @@
 // - GET  /api/inbox              → 离线未读消息
 // - PUT  /api/world-clock/settings
 // - POST /api/inbox/:personaId/messages · DELETE /api/inbox/:personaId
-import { apiRequest, isBackendOnline } from './apiClient'
+import { apiRequest, isBackendOnline, captureSessionSnapshot, isSessionSnapshotActive, readSessionCache, writeSessionCache } from './apiClient'
 
 export const TIME_SETTINGS_STORAGE_KEY = 'guanwo_time_settings_v1'
 export const UNREAD_INBOX_STORAGE_KEY = 'guanwo_unread_inbox_v1'
@@ -17,35 +17,12 @@ const DEFAULT_WAKE = 7 * 60 + 30 // 07:30
 
 const CN_DIGITS = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 }
 
-function getStorage() {
-  try {
-    return typeof window !== 'undefined' ? window.localStorage : null
-  } catch {
-    return null
-  }
+function readJson(key, fallback, snap = captureSessionSnapshot()) {
+  return readSessionCache(key, snap)?.value ?? fallback
 }
 
-function readJson(key, fallback) {
-  const storage = getStorage()
-  if (!storage) return fallback
-  try {
-    const raw = storage.getItem(key)
-    if (!raw) return fallback
-    const parsed = JSON.parse(raw)
-    return parsed && typeof parsed === 'object' ? parsed : fallback
-  } catch {
-    return fallback
-  }
-}
-
-function writeJson(key, value) {
-  const storage = getStorage()
-  if (!storage) return
-  try {
-    storage.setItem(key, JSON.stringify(value))
-  } catch {
-    // 忽略配额错误
-  }
+function writeJson(key, value, snap) {
+  return writeSessionCache(key, { value }, snap)
 }
 
 function dispatchWorldEvent() {
@@ -361,15 +338,15 @@ export function getTimeSettings() {
 }
 
 function saveTimeSettings(settings) {
-  writeJson(TIME_SETTINGS_STORAGE_KEY, settings)
-  dispatchWorldEvent()
-  syncTimeSettingsToApi(settings)
+  const snap = captureSessionSnapshot()
+  if (writeJson(TIME_SETTINGS_STORAGE_KEY, settings, snap)) dispatchWorldEvent()
+  syncTimeSettingsToApi(settings, snap)
   return getTimeSettings()
 }
 
 /** 在线时把时间设置同步到服务端（离线静默跳过） */
-function syncTimeSettingsToApi(settings) {
-  if (!isBackendOnline()) return
+function syncTimeSettingsToApi(settings, snap) {
+  if (!isBackendOnline() || snap.pendingLogout || !isSessionSnapshotActive(snap)) return
   const payload = {
     immersive: Boolean(settings?.immersive),
     sim:
@@ -377,12 +354,9 @@ function syncTimeSettingsToApi(settings) {
         ? { realBase: Math.round(settings.sim.realBase), fakeBase: Math.round(settings.sim.fakeBase) }
         : null,
   }
-  apiRequest('/api/world-clock/settings', { method: 'PUT', body: payload })
+  apiRequest('/api/world-clock/settings', { method: 'PUT', body: payload, sessionSnapshot: snap })
     .then(res => {
-      if (res?.settings) {
-        writeJson(TIME_SETTINGS_STORAGE_KEY, res.settings)
-        dispatchWorldEvent()
-      }
+      if (res?.settings && writeJson(TIME_SETTINGS_STORAGE_KEY, res.settings, snap)) dispatchWorldEvent()
     })
     .catch(() => {
       // 离线 / 失败时保留本地设置
@@ -393,19 +367,23 @@ function syncTimeSettingsToApi(settings) {
  * 拉取服务端世界时钟设置与离线未读 Inbox，并回写本地缓存。
  * @returns {Promise<{settings:object, byPersona:object}|null>}
  */
-export async function syncWorldClockFromApi() {
-  if (!isBackendOnline()) return null
+export async function syncWorldClockFromApi(isLive = () => true) {
+  const snap = captureSessionSnapshot()
+  if (!isBackendOnline() || snap.pendingLogout || !isLive()) return null
   try {
     const [stateRes, inboxRes] = await Promise.all([
-      apiRequest('/api/world-clock/state'),
-      apiRequest('/api/inbox'),
+      apiRequest('/api/world-clock/state', { sessionSnapshot: snap }),
+      apiRequest('/api/inbox', { sessionSnapshot: snap }),
     ])
+    if (!isSessionSnapshotActive(snap) || !isLive()) return null
     if (stateRes?.settings) {
-      writeJson(TIME_SETTINGS_STORAGE_KEY, stateRes.settings)
+      writeJson(TIME_SETTINGS_STORAGE_KEY, stateRes.settings, snap)
     }
+    if (!isSessionSnapshotActive(snap) || !isLive()) return null
     if (inboxRes?.byPersona && typeof inboxRes.byPersona === 'object') {
-      writeJson(UNREAD_INBOX_STORAGE_KEY, inboxRes.byPersona)
+      writeJson(UNREAD_INBOX_STORAGE_KEY, inboxRes.byPersona, snap)
     }
+    if (!isSessionSnapshotActive(snap) || !isLive()) return null
     dispatchWorldEvent()
     return { settings: stateRes?.settings || null, byPersona: inboxRes?.byPersona || {} }
   } catch {
@@ -477,8 +455,8 @@ export function getNextSleepDate(character, from = new Date()) {
 
 /* ---------------- 睡眠期间未读 inbox（按角色隔离，带时间戳） ---------------- */
 
-function readInboxStore() {
-  const store = readJson(UNREAD_INBOX_STORAGE_KEY, {})
+function readInboxStore(snap = captureSessionSnapshot()) {
+  const store = readJson(UNREAD_INBOX_STORAGE_KEY, {}, snap)
   return store && typeof store === 'object' ? store : {}
 }
 
@@ -488,9 +466,10 @@ export function getInbox(charId) {
   return Array.isArray(list) ? list : []
 }
 
-export function addInboxMessage(charId, text) {
-  if (!charId) return []
-  const store = { ...readInboxStore() }
+export function addInboxMessage(charId, text, isLive = () => true) {
+  const snap = captureSessionSnapshot()
+  if (!charId || !isLive()) return []
+  const store = { ...readInboxStore(snap) }
   const item = {
     id: `offline-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
     text: String(text || ''),
@@ -498,20 +477,19 @@ export function addInboxMessage(charId, text) {
   }
   const next = [...(Array.isArray(store[charId]) ? store[charId] : []), item]
   store[charId] = next
-  writeJson(UNREAD_INBOX_STORAGE_KEY, store)
-  dispatchWorldEvent()
-  syncAddInboxToApi(charId, item.text)
+  if (isLive() && writeJson(UNREAD_INBOX_STORAGE_KEY, store, snap) && isLive()) dispatchWorldEvent()
+  syncAddInboxToApi(charId, item.text, snap, isLive)
   return next
 }
 
-export function clearInbox(charId) {
-  if (!charId) return
-  const store = { ...readInboxStore() }
+export function clearInbox(charId, isLive = () => true) {
+  const snap = captureSessionSnapshot()
+  if (!charId || !isLive()) return
+  const store = { ...readInboxStore(snap) }
   if (!store[charId]) return
   delete store[charId]
-  writeJson(UNREAD_INBOX_STORAGE_KEY, store)
-  dispatchWorldEvent()
-  syncClearInboxToApi(charId)
+  if (isLive() && writeJson(UNREAD_INBOX_STORAGE_KEY, store, snap) && isLive()) dispatchWorldEvent()
+  syncClearInboxToApi(charId, snap, isLive)
 }
 
 export function getAllInboxes() {
@@ -520,18 +498,19 @@ export function getAllInboxes() {
 
 /* ---------------- 服务端同步（在线时以服务端为真源） ---------------- */
 
-function syncAddInboxToApi(charId, text) {
-  if (!isBackendOnline()) return
+function syncAddInboxToApi(charId, text, snap, isLive) {
+  if (!isBackendOnline() || snap.pendingLogout || !isSessionSnapshotActive(snap) || !isLive()) return
   apiRequest(`/api/inbox/${encodeURIComponent(charId)}/messages`, {
+    sessionSnapshot: snap,
     method: 'POST',
     body: { text: String(text || '') },
   })
     .then(res => {
+      if (!isSessionSnapshotActive(snap) || !isLive()) return
       if (Array.isArray(res?.items)) {
-        const store = { ...readInboxStore() }
+        const store = { ...readInboxStore(snap) }
         store[charId] = res.items
-        writeJson(UNREAD_INBOX_STORAGE_KEY, store)
-        dispatchWorldEvent()
+        if (isLive() && writeJson(UNREAD_INBOX_STORAGE_KEY, store, snap) && isLive()) dispatchWorldEvent()
       }
     })
     .catch(() => {
@@ -539,15 +518,15 @@ function syncAddInboxToApi(charId, text) {
     })
 }
 
-function syncClearInboxToApi(charId) {
-  if (!isBackendOnline()) return
-  apiRequest(`/api/inbox/${encodeURIComponent(charId)}`, { method: 'DELETE' })
+function syncClearInboxToApi(charId, snap, isLive) {
+  if (!isBackendOnline() || snap.pendingLogout || !isSessionSnapshotActive(snap) || !isLive()) return
+  apiRequest(`/api/inbox/${encodeURIComponent(charId)}`, { method: 'DELETE', sessionSnapshot: snap })
     .then(() => {
-      const store = { ...readInboxStore() }
+      if (!isSessionSnapshotActive(snap) || !isLive()) return
+      const store = { ...readInboxStore(snap) }
       if (store[charId]) {
         delete store[charId]
-        writeJson(UNREAD_INBOX_STORAGE_KEY, store)
-        dispatchWorldEvent()
+        if (isLive() && writeJson(UNREAD_INBOX_STORAGE_KEY, store, snap) && isLive()) dispatchWorldEvent()
       }
     })
     .catch(() => {

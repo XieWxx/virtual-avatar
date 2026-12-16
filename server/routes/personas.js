@@ -89,6 +89,12 @@ function shortCodeOf(db, personaId) {
   return row?.code || ''
 }
 
+function assertPersonaVisible(row, user) {
+  if (row.audit_status !== 'approved' && row.author_user_id !== user?.userId && user?.role !== 'admin') {
+    throw errors.notFound('角色不存在')
+  }
+}
+
 function reactionOf(db, userId, personaId) {
   if (!userId) return { likedByMe: false, savedByMe: false }
   const rows = db.all(
@@ -113,6 +119,7 @@ export function registerPersonaRoutes(router) {
     const q = String(ctx.query.q || '').trim()
     const limit = Math.min(MAX_LIMIT, Math.max(1, Number(ctx.query.limit) || DEFAULT_LIMIT))
     const offset = Math.max(0, Number(ctx.query.offset) || 0)
+    const afterId = sort === 'id' ? String(ctx.query.afterId || '') : ''
 
     const where = ["audit_status = 'approved'"]
     const params = []
@@ -138,25 +145,37 @@ export function registerPersonaRoutes(router) {
     }
 
     const orderBy = sort === 'new'
-      ? 'published_at DESC, updated_at DESC'
-      : 'uses_count DESC, likes_count DESC, published_at DESC'
+      ? 'published_at DESC, updated_at DESC, id DESC'
+      : sort === 'id'
+        ? 'id ASC'
+        : 'uses_count DESC, likes_count DESC, published_at DESC, id ASC'
 
-    const total = ctx.db.scalar(
-      `SELECT COUNT(*) AS n FROM personas WHERE ${where.join(' AND ')}`,
-      ...params,
-    )
-
-    const rows = ctx.db.all(
-      `SELECT * FROM personas WHERE ${where.join(' AND ')} ORDER BY ${orderBy} LIMIT ? OFFSET ?`,
-      ...params,
-      limit,
-      offset,
-    )
-
+    const filter = where.join(' AND ')
     const userId = ctx.optionalUser()?.userId
-    const items = rows.map((row) => toPublicCard(row, shortCodeOf(ctx.db, row.id), reactionOf(ctx.db, userId, row.id)))
+    const { snapshot, items } = ctx.db.tx(db => {
+      const snapshot = db.all(
+        `SELECT id, audit_status, source_type, name, age, category, play_mode, type_label,
+                identity, catchphrase, cover_image, is_custom_cover, grad, author_name, published_at
+         FROM personas WHERE ${filter} ORDER BY id ASC`,
+        ...params,
+      )
+      const rows = afterId
+        ? db.all(
+          `SELECT * FROM personas WHERE ${filter} AND id > ? ORDER BY id ASC LIMIT ?`,
+          ...params, afterId, limit,
+        )
+        : db.all(
+          `SELECT * FROM personas WHERE ${filter} ORDER BY ${orderBy} LIMIT ? OFFSET ?`,
+          ...params, limit, offset,
+        )
+      const items = rows.map(row => toPublicCard(row, shortCodeOf(db, row.id), reactionOf(db, userId, row.id)))
+      return { snapshot, items }
+    })
+    const catalogVersion = crypto.createHash('sha1')
+      .update(JSON.stringify(snapshot))
+      .digest('hex')
 
-    return { items, total: Number(total || 0) }
+    return { items, total: snapshot.length, catalogVersion }
   })
 
   /* ---------- 2. 角色详情 ---------- */
@@ -166,11 +185,7 @@ export function registerPersonaRoutes(router) {
     if (!row) throw errors.notFound('角色不存在')
 
     const user = ctx.optionalUser()
-    if (row.audit_status !== 'approved') {
-      const isAuthor = user && row.author_user_id === user.userId
-      const isAdmin = user && user.role === 'admin'
-      if (!isAuthor && !isAdmin) throw errors.notFound('角色不存在')
-    }
+    assertPersonaVisible(row, user)
 
     const persona = toPublicPersona(row, shortCodeOf(ctx.db, row.id), reactionOf(ctx.db, user?.userId, row.id))
     if (row.audit_status !== 'approved') {
@@ -423,7 +438,13 @@ export function registerPersonaRoutes(router) {
     const row = ctx.db.get('SELECT * FROM personas WHERE id = ?', ctx.params.id)
     if (!row) throw errors.notFound('角色不存在')
 
+    assertPersonaVisible(row, user)
     const action = String(ctx.body.action || '')
+    if (row.audit_status === 'pending_review') {
+      if (action !== 'use') throw errors.forbidden('角色审核中，暂不支持点赞或收藏')
+    } else if (row.audit_status !== 'approved') {
+      throw errors.forbidden('角色已下架或未通过审核，暂不支持互动')
+    }
     const active = ctx.body.active === undefined ? true : Boolean(ctx.body.active)
     const now = new Date().toISOString()
 
