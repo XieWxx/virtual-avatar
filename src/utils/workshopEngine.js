@@ -185,6 +185,7 @@ export const DEFAULT_CAST = [
   {
     id: 'cast-1',
     name: '沈砚',
+    age: 26,
     callYou: '姐姐',
     relation: '总替你挡酒护短、嘴硬心软的直球室友',
     tag: '嘴硬守门员，总替你挡酒',
@@ -192,6 +193,7 @@ export const DEFAULT_CAST = [
   {
     id: 'cast-2',
     name: '谢临',
+    age: 24,
     callYou: '喂 / 前辈',
     relation: '嘴上嫌弃却偷偷记你作息的傲娇年下',
     tag: '爱吃醋的年下，偷偷记你作息',
@@ -199,6 +201,7 @@ export const DEFAULT_CAST = [
   {
     id: 'cast-3',
     name: '陆沉',
+    age: 32,
     callYou: '小朋友',
     relation: '话少事稳、关键时刻只向着你的大家长',
     tag: '话少事稳的组长，关键时刻站出来',
@@ -206,6 +209,7 @@ export const DEFAULT_CAST = [
   {
     id: 'cast-4',
     name: '江夜',
+    age: 28,
     callYou: '小满',
     relation: '凌晨陪聊树洞、随叫随到的温柔邻居',
     tag: '凌晨陪聊树洞，随叫随到',
@@ -213,6 +217,7 @@ export const DEFAULT_CAST = [
   {
     id: 'cast-5',
     name: '裴野',
+    age: 27,
     callYou: '连名带姓 / 宝贝',
     relation: '人前拆台、人后最护短的死对头搭档',
     tag: '嘴上拆台、行动护短的死对头',
@@ -223,10 +228,16 @@ export function createBlankCastMember(idx = 0) {
   return {
     id: `cast-${Date.now().toString(36)}-${idx}`,
     name: `新角色 ${idx + 1}`,
+    age: 24,
     callYou: '小满',
     relation: '与你的关系定位（如：青梅竹马 / 竞争搭档）',
     tag: '性格反差与分工标签',
   }
+}
+
+export function normalizeCastAge(age) {
+  const value = typeof age === 'string' && age.trim() === '' ? NaN : Number(age)
+  return Number.isFinite(value) ? Math.min(120, Math.max(24, Math.floor(value))) : 24
 }
 
 export const PRESET_BY_TYPE = {
@@ -400,7 +411,7 @@ const BASE_ARCHIVE_COMMON = {
     ],
     social: [
       '周屿（同门实验室损友）：知道他满脑子都是姐姐，总在你们约会时打电话起哄“某人今天画图又走神三次”，顺便替你们组周末露营局。',
-      '沈知夏（高中生亲妹妹）：嘴毒但护哥，偷偷加了你微信，偶尔给你发他小时候的丑照，或打小报告“我哥昨晚又在挑送你的礼物”。',
+      '沈知夏（24岁插画师亲妹妹）：嘴毒但护哥，偷偷加了你微信，偶尔给你发他小时候的丑照，或打小报告“我哥昨晚又在挑送你的礼物”。',
     ],
     callRule:
       '日常撒娇、求抱抱、报备行踪或示弱讨好时固定喊「姐姐」；只有在急了（如你淋雨硬撑/不吃晚饭）、认真表白、或被你逗到耳尖发烫彻底破防时，才会突然连名带姓或轻声喊你的名字。',
@@ -860,6 +871,7 @@ export function buildPersonaPreview(cfg) {
   const rawCast = type === '群像' ? (cast && cast.length >= 2 ? cast : DEFAULT_CAST.slice(0, Math.max(2, groupCount))) : []
   const activeCast = rawCast.map((m, idx) => ({
     id: m.id || `cast-${idx + 1}`,
+    age: normalizeCastAge(m.age),
     name: (m.name || '').trim() || `角色${idx + 1}`,
     callYou: (m.callYou || '').trim() || effectiveCall,
     relation: (m.relation || '').trim() || '同框羁绊成员',
@@ -1192,7 +1204,7 @@ export function buildPersonaPreview(cfg) {
         ...archivePreset.social.map((s, i) => `${i + 1}. ${s}`),
         type === '群像'
           ? `【群像成员独立称呼与关系卡（${activeCast.length}人）】\n${activeCast
-              .map((m, i) => `${i + 1}. ${m.name}｜喊你：「${m.callYou}」｜关系：${m.relation}｜标签：${m.tag}`)
+              .map((m, i) => `${i + 1}. ${m.name}（${m.age}岁）｜喊你：「${m.callYou}」｜关系：${m.relation}｜标签：${m.tag}`)
               .join('\n')}`
           : '剧情调用建议：当对话陷入“吃了吗/在干嘛”的干聊循环时，主动引入上述某位损友或家人的突发小事、或突然想起你曾经提过的一件生活小事来破冰推进。',
       ].join('\n'),
@@ -1241,7 +1253,7 @@ export function buildPersonaPreview(cfg) {
           `【最高指令 · 群像角色绑定（严禁搞反视角或混淆称呼）】`,
           `- 你（AI）负责扮演「${effectiveName}」中的全部 ${activeCast.length} 位角色（发言前标注 [角色名] 并使用第一人称「我」）；正在发消息给你的用户是互动中心「你」。`,
           `- 每个角色必须严格使用自己专属的称呼与关系定位：\n${activeCast
-            .map(m => `  · ${m.name}：称呼用户为「${m.callYou}」，与用户的关系是「${m.relation}」（${m.tag}）`)
+            .map(m => `  · ${m.name}（${m.age}岁）：称呼用户为「${m.callYou}」，与用户的关系是「${m.relation}」（${m.tag}）`)
             .join('\n')}`,
           `- 下方档案中出现“他/他们”均指代你扮演的角色，出现“你”均指代用户本人。严禁替用户说话或写用户的反应（防代打）。`,
         ].join('\n')

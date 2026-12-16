@@ -1,5 +1,6 @@
 import { CHARACTERS } from '../data'
 import { normalizeBondMetricItem, suggestBondMetricsForConfig } from './userBonds'
+import { normalizeCastAge } from './workshopEngine'
 import {
   apiRequest, captureSessionSnapshot, isSessionSnapshotActive, getCurrentUser, getSessionKey, getSessionTag, getSessionToken,
   isBackendOnline, isLegacyDraft, isOfflineError, isPendingLogout,
@@ -1113,6 +1114,7 @@ export function workshopPreviewToCharacter(cfg, preview, existingId = null) {
   const groupCast = isGroup
     ? (preview.groupCast || cfg.cast || []).map((m, idx) => ({
         id: m.id || `m-${idx + 1}`,
+        age: normalizeCastAge(m.age),
         name: m.name || `角色${idx + 1}`,
         callYou: m.callYou || preview.effectiveCall,
         relation: m.relation || '群像同框羁绊',

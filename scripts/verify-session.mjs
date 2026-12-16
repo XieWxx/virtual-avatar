@@ -1420,3 +1420,34 @@ test('A 的引导写入交错 B 登录时不覆盖 B 的配置和 MCP 缓存', a
     storage.beforeWrite = null
   }
 })
+
+test('默认群像成员均为 24 岁以上，沈知夏为成年插画师', async () => {
+  const { DEFAULT_CAST, createBlankCastMember, buildPersonaPreview, normalizeCastAge } = await import('../src/utils/workshopEngine.js')
+  const { workshopPreviewToCharacter } = await import('../src/utils/customPersonas.js')
+  assert.equal(DEFAULT_CAST.length, 5)
+  assert.ok(DEFAULT_CAST.every(m => Number.isInteger(m.age) && m.age >= 24 && m.age <= 120))
+  assert.equal(createBlankCastMember().age, 24)
+  assert.equal(normalizeCastAge(''), 24)
+  assert.equal(normalizeCastAge(150), 120)
+  const preview = buildPersonaPreview({
+    type: '群像',
+    cast: DEFAULT_CAST.map((m, i) => ({
+      ...m,
+      age: i === 0 ? 18 : i === 1 ? '' : i === 2 ? 150 : m.age,
+    })),
+  })
+  assert.ok(preview.groupCast.every(m => Number.isInteger(m.age) && m.age >= 24 && m.age <= 120))
+  assert.equal(preview.groupCast[0].age, 24)
+  assert.equal(preview.groupCast[1].age, 24)
+  assert.equal(preview.groupCast[2].age, 120)
+  assert.match(preview.compiledPrompt, /沈砚（24岁）/)
+  const savedChar = workshopPreviewToCharacter({ type: '群像', cast: preview.groupCast }, {
+    ...preview,
+    groupCast: preview.groupCast.map((m, i) => ({ ...m, age: i === 0 ? '' : i === 1 ? 200 : m.age })),
+  })
+  assert.equal(savedChar.groupCast[0].age, 24)
+  assert.equal(savedChar.groupCast[1].age, 120)
+  const archive = buildPersonaPreview({ type: '年下' })
+  assert.match(archive.compiledPrompt, /沈知夏（24岁插画师亲妹妹）/)
+  assert.doesNotMatch(archive.compiledPrompt, /高中生亲妹妹/)
+})

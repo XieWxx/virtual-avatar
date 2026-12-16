@@ -18,6 +18,7 @@ import {
   PRESET_BY_TYPE,
   buildPersonaPreview,
   createBlankCastMember,
+  normalizeCastAge,
 } from '../utils/workshopEngine'
 import {
   compressImageFileToDataUrl,
@@ -1549,6 +1550,20 @@ export default function WorkshopPage() {
                             </button>
                           )}
                         </div>
+                        <label className="flex items-center gap-2 text-[10px] font-bold text-obsidian/50">
+                          年龄
+                          <input
+                            type="number"
+                            min="24"
+                            max="120"
+                            step="1"
+                            value={m.age ?? 24}
+                            onChange={e => updateCast(idx, 'age', e.target.value)}
+                            onBlur={e => updateCast(idx, 'age', normalizeCastAge(e.target.value))}
+                            aria-label={`角色 ${idx + 1} 年龄`}
+                            className="w-20 bg-white rounded-xl border border-black/[0.07] px-2.5 py-1.5 text-xs text-obsidian outline-none focus:border-plum/50"
+                          />
+                        </label>
                         <div className="grid grid-cols-2 gap-2">
                           <div>
                             <div className="text-[10px] font-bold text-obsidian/50 mb-1">对你的称呼</div>
