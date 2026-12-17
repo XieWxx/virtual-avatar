@@ -1,0 +1,123 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="360" viewBox="0 0 1200 360" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1200" y2="360" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f5f3fc"/>
+      <stop offset="55%" stop-color="#eee9fa"/>
+      <stop offset="100%" stop-color="#e5def7"/>
+    </linearGradient>
+    <radialGradient id="glow1" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(930 140) rotate(90) scale(210 260)">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92"/>
+      <stop offset="65%" stop-color="#d9cff8" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#d9cff8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow2" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(180 310) rotate(90) scale(160 220)">
+      <stop offset="0%" stop-color="#7b5ce0" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#7b5ce0" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="cardMain" x1="820" y1="56" x2="1012" y2="304" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8b6be8"/>
+      <stop offset="52%" stop-color="#6a4bd0"/>
+      <stop offset="100%" stop-color="#3f2b82"/>
+    </linearGradient>
+    <linearGradient id="cardShine" x1="836" y1="66" x2="1000" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.42"/>
+      <stop offset="45%" stop-color="#ffffff" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.1" fill="#6a4bd0" fill-opacity="0.11"/>
+    </pattern>
+    <clipPath id="frameClip">
+      <rect x="1" y="1" width="1198" height="358" rx="24"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#frameClip)">
+    <rect width="1200" height="360" fill="url(#bg)"/>
+    <rect width="1200" height="360" fill="url(#dots)"/>
+    <rect width="1200" height="360" fill="url(#glow1)"/>
+    <rect width="1200" height="360" fill="url(#glow2)"/>
+
+    <!-- Left Brand Block -->
+    <g transform="translate(72, 62)">
+      <!-- BrandMark pill -->
+      <rect x="0" y="0" width="186" height="34" rx="17" fill="#ffffff" fill-opacity="0.88" stroke="#d8d0ee"/>
+      <g transform="translate(14, 5)">
+        <rect x="3" y="5" width="12" height="12" rx="3" fill="none" stroke="#6a4bd0" stroke-width="1.8"/>
+        <rect x="9" y="2" width="12" height="12" rx="3" fill="none" stroke="#080909" stroke-width="1.8"/>
+        <path d="M18 17.2l.55 1.35L20 19.1l-1.45.55L18 21l-.55-1.35L16 19.1l1.45-.55L18 17.2z" fill="#6a4bd0"/>
+      </g>
+      <text x="46" y="22" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif" font-size="13" font-weight="700" letter-spacing="1.4" fill="#6a4bd0">VIRTUAL AVATAR</text>
+
+      <!-- Main Title -->
+      <text x="0" y="104" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif" font-size="54" font-weight="800" letter-spacing="-1.5" fill="#080909">管我一下</text>
+
+      <!-- Subtitle -->
+      <text x="2" y="148" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif" font-size="22" font-weight="600" fill="#3f3950">选一个合拍的人，先聊再决定。</text>
+      <text x="2" y="179" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif" font-size="14.5" fill="#625d70">关系型 AI 角色人设社区 · BYOK 实时试聊 · 10 维羁绊数值 · MCP 协议联动</text>
+
+      <!-- Feature Pills -->
+      <g transform="translate(0, 206)">
+        <rect x="0" y="0" width="126" height="32" rx="16" fill="#6a4bd0"/>
+        <text x="63" y="20.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="12.5" font-weight="700" fill="#ffffff">BYOK 自带 Key</text>
+
+        <rect x="138" y="0" width="122" height="32" rx="16" fill="#ffffff" fill-opacity="0.9" stroke="#d6cdf0"/>
+        <text x="199" y="20.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="12.5" font-weight="600" fill="#362c54">全息 3D 卡面</text>
+
+        <rect x="272" y="0" width="134" height="32" rx="16" fill="#ffffff" fill-opacity="0.9" stroke="#d6cdf0"/>
+        <text x="339" y="20.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="12.5" font-weight="600" fill="#362c54">三模式二维码海报</text>
+
+        <rect x="418" y="0" width="130" height="32" rx="16" fill="#ffffff" fill-opacity="0.9" stroke="#d6cdf0"/>
+        <text x="483" y="20.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="12.5" font-weight="600" fill="#362c54">MCP 跨工具同步</text>
+      </g>
+    </g>
+
+    <!-- Right Stacked Holo Cards Illustration -->
+    <g transform="translate(18, 0)">
+      <!-- Back left card -->
+      <g transform="rotate(-10 855 188)">
+        <rect x="772" y="68" width="172" height="236" rx="20" fill="#ffffff" fill-opacity="0.55" stroke="#6a4bd0" stroke-opacity="0.24" stroke-width="1.4"/>
+        <rect x="790" y="88" width="136" height="124" rx="12" fill="#e8e1fb" fill-opacity="0.75"/>
+        <rect x="790" y="228" width="82" height="10" rx="5" fill="#cfc4f0"/>
+        <rect x="790" y="248" width="118" height="8" rx="4" fill="#e0d8f7"/>
+      </g>
+
+      <!-- Back right card -->
+      <g transform="rotate(10 990 188)">
+        <rect x="906" y="68" width="172" height="236" rx="20" fill="#ffffff" fill-opacity="0.55" stroke="#6a4bd0" stroke-opacity="0.22" stroke-width="1.4"/>
+        <rect x="924" y="88" width="136" height="124" rx="12" fill="#e4dbfa" fill-opacity="0.75"/>
+        <rect x="924" y="228" width="92" height="10" rx="5" fill="#cfc4f0"/>
+        <rect x="924" y="248" width="104" height="8" rx="4" fill="#e0d8f7"/>
+      </g>
+
+      <!-- Center hero holo card -->
+      <rect x="828" y="50" width="190" height="260" rx="22" fill="url(#cardMain)" stroke="#ffffff" stroke-opacity="0.65" stroke-width="1.8"/>
+      <rect x="828" y="50" width="190" height="260" rx="22" fill="url(#cardShine)"/>
+
+      <!-- Inner card window -->
+      <rect x="844" y="66" width="158" height="134" rx="14" fill="#ffffff" fill-opacity="0.14" stroke="#ffffff" stroke-opacity="0.25"/>
+      <circle cx="923" cy="126" r="36" fill="#ffffff" fill-opacity="0.18"/>
+      <circle cx="923" cy="126" r="24" fill="#f5f0ff" fill-opacity="0.88"/>
+      <!-- Sparkle inside window -->
+      <path d="M923 111 L926.5 122.5 L938 126 L926.5 129.5 L923 141 L919.5 129.5 L908 126 L919.5 122.5 Z" fill="#6a4bd0"/>
+      <path d="M974 82 L976 87.5 L981.5 89.5 L976 91.5 L974 97 L972 91.5 L966.5 89.5 L972 87.5 Z" fill="#ffffff" fill-opacity="0.85"/>
+      <circle cx="866" cy="88" r="4" fill="#ffd89b" fill-opacity="0.85"/>
+
+      <!-- Card badge & label -->
+      <rect x="844" y="214" width="58" height="20" rx="10" fill="#ffffff" fill-opacity="0.2"/>
+      <text x="873" y="227.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="10" font-weight="700" fill="#ffffff">HOLO</text>
+      <text x="912" y="228" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="12" font-weight="700" fill="#ffffff" fill-opacity="0.94">6 位短码直达</text>
+
+      <!-- Mini bond bars -->
+      <rect x="844" y="248" width="158" height="7" rx="3.5" fill="#ffffff" fill-opacity="0.18"/>
+      <rect x="844" y="248" width="134" height="7" rx="3.5" fill="#e8ddff"/>
+      <rect x="844" y="265" width="158" height="7" rx="3.5" fill="#ffffff" fill-opacity="0.18"/>
+      <rect x="844" y="265" width="106" height="7" rx="3.5" fill="#c8b5ff"/>
+      <rect x="844" y="282" width="158" height="7" rx="3.5" fill="#ffffff" fill-opacity="0.18"/>
+      <rect x="844" y="282" width="144" height="7" rx="3.5" fill="#ffd9a8"/>
+    </g>
+  </g>
+
+  <!-- Outer subtle border -->
+  <rect x="1" y="1" width="1198" height="358" rx="24" stroke="#dad2ef" stroke-width="1.5"/>
+</svg>

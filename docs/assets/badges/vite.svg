@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="70" height="24" viewBox="0 0 70 24" role="img" aria-label="Vite: 6">
+  <rect width="70" height="24" rx="6" fill="#f3effb"/>
+  <path d="M0 6a6 6 0 0 1 6-6h39v24H6a6 6 0 0 1-6-6V6z" fill="#e8e1f6"/>
+  <path d="M45 0h19a6 6 0 0 1 6 6v12a6 6 0 0 1-6 6H45V0z" fill="#7a5ce0"/>
+  <rect x="0.5" y="0.5" width="69" height="23" rx="5.5" fill="none" stroke="#d8d0ee"/>
+  <g font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, sans-serif" font-size="11" font-weight="600" text-anchor="middle">
+    <text x="22.5" y="15.5" fill="#2c2440">Vite</text>
+    <text x="57.5" y="15.5" fill="#ffffff">6</text>
+  </g>
+</svg>
