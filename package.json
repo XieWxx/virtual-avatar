@@ -1,5 +1,6 @@
 {
   "name": "guanwo-prototype",
+  "description": "管我一下（Virtual Avatar）：关系型 AI 角色人设社区、BYOK 实时试聊、创作工坊、羁绊数值系统与 MCP 服务",
   "private": true,
   "version": "0.1.0",
   "type": "module",
