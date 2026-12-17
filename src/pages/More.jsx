@@ -1,5 +1,6 @@
 import React from 'react'
-import { Link } from 'react-router-dom'
+import HumanVerification from '../components/HumanVerification'
+import { Link, useSearchParams } from 'react-router-dom'
 import { AppShell, PageHead, SectionTitle } from '../components'
 import { CHARACTERS, getLiveMcpInfo } from '../data'
 import {
@@ -65,23 +66,6 @@ import SharePosterModal from '../components/SharePosterModal'
 import AppIcon from '../icons/AppIcon'
 export { default as Workshop } from './WorkshopPage'
 
-/* ---------------- 拆卡仪式（集成 prism-holo-pack 子应用）---------------- */
-export function HoloPack() {
-  return (
-    <div className="fixed inset-0 z-50 bg-ink">
-      <iframe
-        src="/holo-pack/index.html"
-        title="管我一下 · 典藏全息拆包"
-        className="w-full h-full border-0"
-        allow="autoplay; fullscreen"
-      />
-      <Link to="/app" className="fixed top-4 left-4 z-[60] px-4 py-2 rounded-full bg-white/15 border border-white/20 text-sm text-white/90 hover:text-white backdrop-blur">
-        ← 返回发现
-      </Link>
-    </div>
-  )
-}
-
 /* ---------------- 我的 ---------------- */
 
 /** 投稿审核状态徽标：待审核 / 已上架 / 已驳回 / 已下架 */
@@ -124,6 +108,10 @@ function AuditBadge({ status, reason }) {
 }
 
 export function Mine() {
+  const [searchParams, setSearchParams] = useSearchParams()
+  const sections = ['overview', 'submissions', 'achievements', 'memories', 'settings']
+  const [section, setSection] = React.useState(() => sections.includes(searchParams.get('section')) ? searchParams.get('section') : 'overview')
+  const selectSection = next => { setSection(next); setSearchParams({ section: next }) }
   const [showToken, setShowToken] = React.useState(false)
   const [copiedField, setCopiedField] = React.useState('')
   const [myPersonas, setMyPersonas] = React.useState(() => getPublishedPersonas())
@@ -150,6 +138,8 @@ export function Mine() {
   const [authHint, setAuthHint] = React.useState('')
   const [authError, setAuthError] = React.useState('')
   const [authBusy, setAuthBusy] = React.useState(false)
+  const [authTurnstileToken, setAuthTurnstileToken] = React.useState('')
+  const [authChallengeKey, setAuthChallengeKey] = React.useState(0)
 
   // 社媒署名表单
   const [socialLinks, setSocialLinks] = React.useState(() => currentUser?.socialLinks || {})
@@ -378,6 +368,8 @@ export function Mine() {
     setAuthError('')
     setAuthCode('')
     setAuthPassword('')
+    setAuthTurnstileToken('')
+    setAuthChallengeKey(v => v + 1)
   }
 
   const switchAuthMode = mode => {
@@ -476,13 +468,14 @@ export function Mine() {
         else commit()
       }
       if (authMode === 'register') {
+        if (!authTurnstileToken) throw new Error('请先完成人机验证')
         const res = await apiRequest('/api/auth/register', {
           method: 'POST',
           body: {
             email: authEmail.trim(),
-            code: authCode.trim(),
             password: authPassword,
             nickname: authNickname.trim() || undefined,
+            turnstileToken: authTurnstileToken,
           },
         })
         await commitAuthentication(res)
@@ -506,6 +499,7 @@ export function Mine() {
       }
       resetAuthState()
     } catch (err) {
+      if (authMode === 'register') setAuthChallengeKey(v => v + 1)
       setAuthError(err?.message || '操作失败，请稍后重试')
     } finally {
       setAuthBusy(false)
@@ -601,7 +595,14 @@ export function Mine() {
 
   return (
     <AppShell>
-      <PageHead title="我的他" subtitle="成就徽章墙 · MCP 连接器 · 私人记忆本" />
+      <PageHead title="我的" subtitle="你的角色、记忆与创作" />
+
+      <nav role="tablist" aria-label="我的分区" className="mb-5 flex gap-1 overflow-x-auto rounded-2xl bg-white border border-black/[0.06] p-1">
+        {[['overview', '总览'], ['submissions', '我的投稿'], ['achievements', '成就墙'], ['memories', '记忆本'], ['settings', '设置']].map(([id, label], index, all) => (
+          <button key={id} type="button" role="tab" aria-selected={section === id} aria-controls={`mine-panel-${id}`} tabIndex={section === id ? 0 : -1} className={`min-h-[44px] min-w-[88px] rounded-xl px-3 text-sm font-bold whitespace-nowrap ${section === id ? 'bg-obsidian text-white' : 'text-obsidian/60'}`} onClick={() => selectSection(id)} onKeyDown={e => { const i = e.key === 'ArrowRight' ? (index + 1) % all.length : e.key === 'ArrowLeft' ? (index - 1 + all.length) % all.length : e.key === 'Home' ? 0 : e.key === 'End' ? all.length - 1 : -1; if (i >= 0) { e.preventDefault(); selectSection(all[i][0]) } }}>{label}</button>
+        ))}
+      </nav>
+      <div role="tabpanel" id={`mine-panel-${section}`} aria-label={section}>
 
       {/* 轻量账号条 */}
       <div
@@ -640,7 +641,7 @@ export function Mine() {
               online ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/70' : 'bg-amber-50 text-amber-700 border border-amber-200/70'
             }`}
           >
-            {online ? '后端已连接' : '离线演示态'}
+            {online ? '后端已连接' : '暂时无法检测服务状态'}
           </span>
           {currentUser && !currentUser.isDemo ? (
             <button type="button" onClick={handleLogout} className="chip !py-1.5 !text-[11px]">
@@ -669,7 +670,7 @@ export function Mine() {
         仅当你授权外部客户端接入专属 MCP / Skill 时同步记忆与成就；私人记忆仅本人可见，绝不进入公开广场。
       </div>
 
-      <div className="grid md:grid-cols-3 gap-4 mb-8">
+      {section === 'overview' && <div className="grid md:grid-cols-3 gap-4 mb-8">
         {[
           ['已解锁心动成就', `${unlockedAchs.length} 枚`, `共 ${allAchievements.length} 枚图鉴`],
           ['专属角色羁绊档案', `${evolvedBonds.length} 个`, '外部 MCP 静默读写中'],
@@ -681,10 +682,10 @@ export function Mine() {
             <div className="text-xs text-obsidian/45 mt-1">{sub}</div>
           </div>
         ))}
-      </div>
+      </div>}
 
       {/* 专属角色羁绊档案 · 外部 MCP 静默演化 */}
-      <div className="bg-white rounded-3xl border border-black/[0.06] p-6 mb-8">
+      {section === 'overview' && <div className="bg-white rounded-3xl border border-black/[0.06] p-6 mb-8">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
           <div className="inline-flex items-center gap-2 text-lg font-bold text-obsidian">
             <AppIcon name="target" size={18} className="text-plum" />
@@ -778,9 +779,9 @@ export function Mine() {
             </Link>
           </div>
         )}
-      </div>
+      </div>}
 
-      {(myPersonas.length > 0 || (unclaimedDrafts.length > 0 && !draftRecoveryDismissed)) && (
+      {section === 'submissions' && (myPersonas.length > 0 || (unclaimedDrafts.length > 0 && !draftRecoveryDismissed)) && (
         <div className="bg-white rounded-3xl border border-black/[0.06] p-6 mb-8">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
             <div className="inline-flex items-center gap-2 text-lg font-bold text-obsidian">
@@ -879,7 +880,7 @@ export function Mine() {
       )}
 
       {/* 成就徽章墙 · 心动定格馆 */}
-      <div className="bg-white rounded-3xl border border-black/[0.06] p-6 mb-8">
+      {section === 'achievements' && <div className="bg-white rounded-3xl border border-black/[0.06] p-6 mb-8">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
           <div className="inline-flex items-center gap-2 text-lg font-bold text-obsidian">
             <AppIcon name="koubei" size={18} className="text-plum" />
@@ -1004,10 +1005,10 @@ export function Mine() {
             </>
           )}
         </div>
-      </div>
+      </div>}
 
       {/* 我的 MCP 连接器凭证 */}
-      <div className="bg-white rounded-3xl border border-black/[0.06] p-6 mb-8">
+      {section === 'settings' && <div className="bg-white rounded-3xl border border-black/[0.06] p-6 mb-8">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
           <div>
             <div className="inline-flex items-center gap-2 text-lg font-bold text-obsidian">
@@ -1033,7 +1034,7 @@ export function Mine() {
               </>
             ) : (
               <>
-                <AppIcon name="link" size={12} /> 状态：等待检测中{online ? '' : '（离线演示态）'}
+                <AppIcon name="link" size={12} /> 状态：等待检测中{online ? '' : '（请检查网络后重试）'}
               </>
             )}
           </span>
@@ -1131,7 +1132,7 @@ export function Mine() {
               ? '外部 Agent 已接入 ✓ 打开任意角色详情页或试聊页，可复制「管我一下 + 6 位短码」短指令直接唤出角色。'
               : online
                 ? '尚未检测到外部 Agent 接入。请把上方 MCP 配置粘贴进客户端并完成一次调用，服务端会在收到调用后自动标记为已接入。'
-                : '尚未检测到外部 Agent 接入。当前后端不可达（离线演示模式），可点右侧按钮模拟已连接，接入状态会全局同步到详情页与试聊页。'}
+                : '尚未检测到外部 Agent 接入。当前后端不可达，请恢复连接后重新检测。'}
           </div>
           {agentConnected ? (
             <button
@@ -1140,7 +1141,7 @@ export function Mine() {
               onClick={() => setAgentConnected(false)}
               className="chip !py-1.5"
             >
-              重置为未接入（离线演示）
+              重置为未接入
             </button>
           ) : (
             <button
@@ -1154,29 +1155,30 @@ export function Mine() {
                   })
                   return
                 }
-                setAgentConnected(true, { personaId: 'mine' })
+                setAgentConnected(false)
               }}
               className="chip !py-1.5"
             >
               <AppIcon name="link" size={12} />
-              {online ? '重新检测接入状态' : '模拟 Agent 已连接（离线演示）'}
+              重新检测接入状态
             </button>
           )}
         </div>
 
         <div className="mt-4 flex flex-wrap items-center gap-2 text-[11px] text-obsidian/55">
           <span className="font-bold text-obsidian/70">已验证可直连：</span>
-          {['Chatbox', 'Kelivo', 'RikkaHub', 'Cherry Studio', 'Claude Desktop', '自建微信 Bot'].map(cli => (
+          {['你常用的 AI 工具', '支持 MCP 的客户端', '标准 MCP 配置'].map(cli => (
             <span key={cli} className="px-2.5 py-1 rounded-full bg-lavender text-plum font-semibold">
               {cli}
             </span>
           ))}
           <span className="px-2.5 py-1 rounded-full bg-surface text-obsidian/55">
-            豆包 / DeepSeek 官方手机 App 请用详情页「复制人设 + 表情包下载」
+            具体能力取决于客户端自身支持情况
           </span>
         </div>
-      </div>
+      </div>}
 
+      {section === 'overview' && <>
       <SectionTitle>
         <span className="inline-flex items-center gap-2">
           <AppIcon name="calendar" size={18} className="text-plum" />最近聊过
@@ -1219,7 +1221,8 @@ export function Mine() {
           ))
         )}
       </div>
-      <div className="bg-white rounded-3xl border border-black/[0.06] p-6 mt-8">
+      </>}
+      {section === 'memories' && <div className="bg-white rounded-3xl border border-black/[0.06] p-6 mt-8">
         <SectionTitle>
           <span className="inline-flex items-center gap-2">
             <AppIcon name="collection" size={18} className="text-plum" />他记得你的事 · 私人记忆本
@@ -1252,7 +1255,8 @@ export function Mine() {
             </div>
           ))
         )}
-      </div>
+      </div>}
+      {section === 'settings' && <>
       <div className="bg-white rounded-3xl border border-black/[0.06] p-6 mt-5">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
           <div className="font-bold text-obsidian">个人主页 · 社媒署名（中性展示，不主动导流）</div>
@@ -1287,7 +1291,7 @@ export function Mine() {
             {socialHint}
           </div>
         )}
-      </div>
+      </div></>}
 
       {/* 登录 / 注册 / 找回密码抽屉 */}
       {showAuthDrawer && (
@@ -1349,7 +1353,7 @@ export function Mine() {
                 type="email"
                 className="w-full rounded-2xl bg-surface border border-black/[0.08] px-4 py-3 text-sm text-obsidian outline-none focus:border-plum/50 placeholder:text-obsidian/35"
               />
-              {authMode !== 'login' && (
+              {authMode === 'reset_password' && (
                 <div className="flex gap-2">
                   <input
                     value={authCode}
@@ -1384,6 +1388,8 @@ export function Mine() {
               )}
             </div>
 
+            {authMode === 'register' && <div className="mt-4"><HumanVerification onToken={setAuthTurnstileToken} resetKey={authChallengeKey} /></div>}
+
             {authHint && (
               <div className="mt-3 rounded-2xl px-3 py-2 text-[11px] font-semibold bg-lavender/70 text-plum border border-plum/15">
                 {authHint}
@@ -1409,6 +1415,7 @@ export function Mine() {
         </div>
       )}
 
+      </div>
       <SharePosterModal
         open={Boolean(posterState) && posterState.sessionKey === getSessionKey()}
         onClose={() => setPosterState(null)}

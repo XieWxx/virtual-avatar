@@ -1,8 +1,11 @@
 import React from 'react'
+import HumanVerification from '../components/HumanVerification'
+import { useRequireAuth } from '../components/AuthDialog'
 import { Link } from 'react-router-dom'
 import { AppShell, PageHead } from '../components'
 import FormattedChatContent from '../components/FormattedChatContent'
 import AppIcon from '../icons/AppIcon'
+import CustomSelect from '../components/CustomSelect'
 import {
   PERSONA_TYPES,
   TONE_FILTERS,
@@ -34,11 +37,15 @@ import {
   BOND_METRIC_GROUPS,
   normalizeBondMetricItem,
   suggestBondMetricsForConfig,
+  BOND_EVENT_TYPES,
+  createDefaultBondReactions,
+  BOND_REACTION_PRESETS,
 } from '../utils/userBonds'
+import { validateBondReactionConsistency } from '../utils/bondRules'
 
 import {
   API_BOOTSTRAP_EVENT, getSessionKey, getSessionTag, PENDING_LOGOUT_KEY,
-  SESSION_CHANGED_EVENT, SESSION_TOKEN_KEY, USER_INFO_KEY,
+  SESSION_CHANGED_EVENT, SESSION_TOKEN_KEY, USER_INFO_KEY, getSessionToken,
 } from '../utils/apiClient'
 
 const SAMPLE_COVERS = [
@@ -48,7 +55,45 @@ const SAMPLE_COVERS = [
   { label: '温柔系', src: '/holo-pack/assets/characters/helios.png' },
 ]
 
+function validateReactionEntries(reactions, schema) {
+  const allowed = new Set([...BOND_METRIC_CATALOG.map(m => m.key), ...(schema || []).map(m => m.key)])
+  for (const [event, reaction] of Object.entries(reactions || {})) {
+    const entries = event === 'keywords' ? Object.entries(reaction || {}).map(([word, config]) => [`keywords.${word}`, config]) : [[event, reaction]]
+    for (const [entryName, entry] of entries) {
+      if (event === 'keywords' && !entryName.slice('keywords.'.length).trim()) return '关键词不能为空。'
+      for (const [key, value] of Object.entries(entry?.deltas || {})) {
+        if (!allowed.has(key)) return `${entryName}.${key} 不是标准或角色自定义维度。`
+        if (!Number.isInteger(Number(value)) || Number(value) < -30 || Number(value) > 30) return `${entryName}.${key} 增量必须是整数且在 [-30, 30] 内。`
+      }
+    }
+  }
+  return ''
+}
+
+const VALENCE_LABELS = { positive: '正向', negative: '负向', neutral: '中性', mixed: '混合' }
+const metricLabel = key => [...BOND_METRIC_CATALOG, ...(BOND_METRIC_GROUPS.flatMap(group => group.items || []))].find(item => item.key === key)?.label || key
+const metricKey = (value, metrics = []) => {
+  const text = String(value || '').trim()
+  return [...BOND_METRIC_CATALOG, ...metrics, ...(BOND_METRIC_GROUPS.flatMap(group => group.items || []))].find(item => item.key === text || item.label === text)?.key || text
+}
+const visibleDeltas = deltas => Object.entries(deltas || {}).map(([key, value]) => `${metricLabel(key)}:${value}`).join(', ')
+function parseReactionDeltas(text, metrics) {
+  const allowed = new Set([...BOND_METRIC_CATALOG.map(item => item.key), ...metrics.map(item => item.key)])
+  const deltas = {}
+  for (const part of text.split(/[,，]/).map(item => item.trim()).filter(Boolean)) {
+    const match = part.match(/^([^:：]+)\s*[:：]\s*([+-]?\d+)$/)
+    if (!match) return { error: `「${part}」格式应为「维度名:整数」，多项用逗号分隔。` }
+    const key = metricKey(match[1], metrics)
+    if (!allowed.has(key)) return { error: `「${match[1].trim()}」不是已配置的维度。` }
+    const value = Number(match[2])
+    if (value < -30 || value > 30) return { error: `「${match[1].trim()}」增量须在 -30 到 30 之间。` }
+    deltas[key] = value
+  }
+  return { deltas }
+}
+
 export default function WorkshopPage() {
+  const requireAuth = useRequireAuth()
   const editorOwnerRef = React.useRef(getLocalOwnerId() ?? getSessionTag())
   const editorSessionRef = React.useRef(getSessionKey())
   const editorTagRef = React.useRef(getSessionTag())
@@ -99,13 +144,24 @@ export default function WorkshopPage() {
   const [customBondLabel, setCustomBondLabel] = React.useState('')
   const [customBondHint, setCustomBondHint] = React.useState('')
   const [customBondInit, setCustomBondInit] = React.useState(50)
+  const [bondReactions, setBondReactions] = React.useState(() => createDefaultBondReactions())
+  const [reactionEvent, setReactionEvent] = React.useState('insult')
+  const [reactionDeltaDraft, setReactionDeltaDraft] = React.useState('')
+  const [reactionDeltaError, setReactionDeltaError] = React.useState('')
+  const [keywordWord, setKeywordWord] = React.useState('')
+  const [keywordDeltaText, setKeywordDeltaText] = React.useState('亲密度:1')
+  const [keywordNote, setKeywordNote] = React.useState('')
+  React.useEffect(() => {
+    setReactionDeltaDraft(visibleDeltas(bondReactions[reactionEvent]?.deltas))
+    setReactionDeltaError('')
+  }, [reactionEvent, bondReactions])
 
   // 5 项轻输入（空则使用该类型默认值实时预览）
-  const [name, setName] = React.useState(PRESET_BY_TYPE['年下'].name)
-  const [callYou, setCallYou] = React.useState(PRESET_BY_TYPE['年下'].callYou)
-  const [relation, setRelation] = React.useState(PRESET_BY_TYPE['年下'].relation)
-  const [quote, setQuote] = React.useState(PRESET_BY_TYPE['年下'].quote)
-  const [extra, setExtra] = React.useState(PRESET_BY_TYPE['年下'].extra)
+  const [name, setName] = React.useState('')
+  const [callYou, setCallYou] = React.useState('')
+  const [relation, setRelation] = React.useState('')
+  const [quote, setQuote] = React.useState('')
+  const [extra, setExtra] = React.useState('')
   const [outfit, setOutfit] = React.useState('')
   const [cast, setCast] = React.useState(DEFAULT_CAST)
   const [coverImage, setCoverImage] = React.useState('')
@@ -119,15 +175,30 @@ export default function WorkshopPage() {
   const [editingSectionId, setEditingSectionId] = React.useState(null)
   const [draftText, setDraftText] = React.useState('')
 
-  const [showDeep, setShowDeep] = React.useState(true)
+  const [showDeep, setShowDeep] = React.useState(false)
+  const [showAdvanced, setShowAdvanced] = React.useState(false)
   const [copied, setCopied] = React.useState(false)
   const [saved, setSaved] = React.useState(false)
   const [publishing, setPublishing] = React.useState(false)
   const [publishStatus, setPublishStatus] = React.useState(null)
   const [publishError, setPublishError] = React.useState('')
+  const [generated, setGenerated] = React.useState(false)
+  const [step, setStep] = React.useState(1)
+  const [publishTurnstileToken, setPublishTurnstileToken] = React.useState('')
+  const [publishChallengeKey, setPublishChallengeKey] = React.useState(0)
+  const [validationAttempted, setValidationAttempted] = React.useState(false)
+  const firstRequiredRef = React.useRef(null)
+  const previewHeadingRef = React.useRef(null)
 
   const currentWorldviewObj = WORLDVIEW_DETAILS.find(w => w.id === worldview) || WORLDVIEW_DETAILS[0]
   const currentFlavors = PLAY_FLAVORS[playMode] || PLAY_FLAVORS['长期陪伴']
+
+  React.useEffect(() => {
+    if (step === 2) {
+      previewHeadingRef.current?.scrollIntoView({ block: 'start' })
+      previewHeadingRef.current?.focus()
+    }
+  }, [step])
 
   const applyPreset = (nextType, nextWorldview = worldview) => {
     const p = PRESET_BY_TYPE[nextType]
@@ -157,10 +228,12 @@ export default function WorkshopPage() {
       suggestBondMetricsForConfig({ type: nextType, scale: nextScale, relationshipStage: nextStage }).map(normalizeBondMetricItem)
     )
     setBondCustomized(false)
+    setBondReactions(createDefaultBondReactions())
     setSectionOverrides({})
     setEditingSectionId(null)
     setSaved(false)
     setPublishedId(null)
+    setGenerated(false)
   }
 
   const syncEditorSession = () => {
@@ -412,8 +485,11 @@ export default function WorkshopPage() {
     setUploadError('')
     setUploadingCover(true)
     try {
-      // 在线时上传到服务端（返回 /uploads/... 站内路径），离线时回退为本地 DataURL
-      const url = await uploadCoverViaApi(file)
+      const { removePortraitBackground } = await import('../utils/removePortraitBackground')
+      const cutout = await removePortraitBackground(file)
+      if (!stillCurrent()) return
+      // 只上传透明 PNG；抠图失败时保留之前的封面并给出错误。
+      const url = await uploadCoverViaApi(cutout)
       if (!stillCurrent()) return
       setCoverImage(url)
       setPublishedId(null)
@@ -459,7 +535,31 @@ export default function WorkshopPage() {
     scenarioHook,
     scenarioGoal,
     sectionOverrides,
+    bondReactions,
   })
+
+  const requiredFields = [
+    ['角色名称', name], ['对你的称呼', callYou], ['关系定位', relation], ['代表台词', quote], ['边界 / 雷点', extra],
+  ]
+  const missingRequired = requiredFields.filter(([, value]) => !String(value || '').trim()).map(([label]) => label)
+  React.useEffect(() => {
+    setGenerated(false)
+    setStep(1)
+  }, [name, callYou, relation, quote, extra])
+  const generateArchive = () => {
+    setValidationAttempted(true)
+    if (reactionDeltaError) setShowAdvanced(true)
+    if (missingRequired.length) {
+      setPublishError(`请先完整填写 5 项必要设定：还缺少 ${missingRequired.join('、')}。`)
+      setGenerated(false)
+      setStep(1)
+      firstRequiredRef.current?.focus()
+      return
+    }
+    setPublishError('')
+    setGenerated(true)
+    setStep(2)
+  }
 
   const startEditSection = sec => {
     setEditingSectionId(sec.id)
@@ -489,6 +589,10 @@ export default function WorkshopPage() {
   }
 
   const copyPrompt = async () => {
+    if (!generated || missingRequired.length) {
+      setPublishError('请先完整填写 5 项必要设定，并显式点击「生成完整档案」后再复制。')
+      return
+    }
     try {
       await navigator.clipboard.writeText(preview.compiledPrompt)
     } catch {}
@@ -520,6 +624,7 @@ export default function WorkshopPage() {
         scenarioHook,
         scenarioGoal,
         bondMetrics,
+        bondReactions,
       },
       preview,
       publishedId
@@ -538,6 +643,10 @@ export default function WorkshopPage() {
 
   const saveCard = () => {
     if (!canWriteEditor()) return
+    if (!generated || missingRequired.length) {
+      setPublishError('请先完整填写 5 项必要设定，并显式点击「生成完整档案」后再保存。')
+      return
+    }
     setPublishError('')
     setPublishStatus(null)
     if (!persistCurrentPersona()) {
@@ -556,13 +665,39 @@ export default function WorkshopPage() {
     if (!canWriteEditor()) return
     const startKey = getSessionKey()
     const stillCurrent = () => canWriteEditor() && startKey === getSessionKey()
+    if (!generated || missingRequired.length) {
+      setPublishError('请先完整填写 5 项必要设定，并显式点击「生成完整档案」后再发布。')
+      return
+    }
+    if (!getSessionToken()) {
+      requireAuth?.({
+        actionLabel: '发布角色到广场',
+        contextKey: '/app/workshop',
+        resume: () => publishCard(),
+      })
+      return
+    }
+    if (!publishTurnstileToken) { setPublishError('请先完成人机验证，再发布到广场。'); return }
     setPublishError('')
     setPublishStatus(null)
     setPublishing(true)
     const persona = buildCurrentPersona()
+    const reactionWarnings = validateBondReactionConsistency(persona)
+    const reactionError = validateReactionEntries(persona.bondReactions, persona.bondSchema)
+    if (reactionError) {
+      setPublishing(false)
+      setPublishError(`反应表校验失败：${reactionError}`)
+      return
+    }
+    if (reactionWarnings.length) {
+      setPublishing(false)
+      setPublishError(`人设文本与反应表存在一致性提示：${reactionWarnings.join('；')}`)
+      return
+    }
     try {
       const result = await publishPersonaViaApi(persona, {
         isEdit: Boolean(publishedId && String(publishedId).startsWith('user_')),
+        turnstileToken: publishTurnstileToken,
       })
       if (!stillCurrent()) return
       setPublishedId(result.persona?.id || persona.id)
@@ -598,6 +733,8 @@ export default function WorkshopPage() {
             : `发布失败：${reasonText}`
       )
     } finally {
+      setPublishChallengeKey(v => v + 1)
+      setPublishTurnstileToken('')
       if (canWriteEditor()) setPublishing(false)
     }
   }
@@ -609,11 +746,16 @@ export default function WorkshopPage() {
 
   return (
     <AppShell>
-      <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-3">
+      <div className="px-4 sm:px-6 lg:px-8 flex flex-col md:flex-row md:items-end md:justify-between gap-3 [&_button]:min-h-[44px]">
         <PageHead
           title="创作工坊"
-          subtitle="先定细化流派、原型反差、关系阶段与世界观舞台，再填 5 项核心设定，系统自动展开约 2000 字完整档案（支持单项微调）"
+          subtitle="两步完成：快速设定 → 预览与保存"
         />
+        <nav aria-label="创作步骤" className="mb-5 flex items-center gap-2 rounded-2xl bg-white border border-black/[0.06] p-2 text-sm font-bold">
+          <span aria-current={step === 1 ? 'step' : undefined} className={`min-h-[44px] inline-flex items-center px-3 rounded-xl ${step === 1 ? 'bg-obsidian text-white' : 'text-obsidian/50'}`}>1 快速设定</span>
+          <span className="text-obsidian/30">→</span>
+          <span aria-current={step === 2 ? 'step' : undefined} className={`min-h-[44px] inline-flex items-center px-3 rounded-xl ${step === 2 ? 'bg-obsidian text-white' : 'text-obsidian/50'}`}>2 完整档案与发布</span>
+        </nav>
         <div className="pb-2 md:pb-5 flex items-center gap-2">
           <button
             onClick={() => applyPreset(type, worldview)}
@@ -625,15 +767,263 @@ export default function WorkshopPage() {
         </div>
       </div>
 
-      <div className="grid lg:grid-cols-12 gap-6 items-start">
-        {/* 左侧：细化配置 + 5项核心填写 */}
-        <div className="lg:col-span-7 space-y-5">
+      {step === 1 && <div className="w-full max-w-[896px] mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
+      <div className="min-w-0 space-y-6">
+          {/* 用户只需填 5 项 */}
+          <section className="bg-white rounded-[20px] sm:rounded-[24px] p-5 sm:p-6 lg:p-7 border border-black/[0.06] min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-5">
+              <div>
+                <div className="text-[11px] font-bold tracking-widest text-[#8b84b8]">五项核心设定</div>
+                <h2 className="text-lg font-bold text-obsidian mt-0.5">
+                  {type === '群像' ? `只需填 5 项（含 ${cast.length} 位独立称呼/关系卡）` : '只需填这 5 项，系统自动展开约 2000 字'}
+                </h2>
+              </div>
+              <span className="text-xs text-plum font-semibold bg-lavender px-3 py-1 rounded-full">
+                {generated ? `已生成 ${preview.archiveCharCount.toLocaleString()} 字完整档案` : '填写 5 项后点击下方生成'}
+              </span>
+            </div>
+
+            {type === '群像' ? (
+              <div className="space-y-4">
+                <div className="text-sm font-bold text-plum">已完成 {5 - missingRequired.length}/5</div>
+                <div className="grid sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-bold text-obsidian/70 mb-1.5">
+                      ① {preview.isAncient ? '宗门 / 府邸舞台' : '合租 / 场景舞台'}
+                    </label>
+                    <input value={name} onChange={e => setName(e.target.value)} className={inputCls} placeholder="如：栖霞小院合租企划" />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-obsidian/70 mb-1.5">
+                      ② 默认兜底称呼（某角色留空时使用）
+                    </label>
+                    <input value={callYou} onChange={e => setCallYou(e.target.value)} className={inputCls} placeholder="如：小满 / 小师妹" />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-obsidian/70 mb-1.5">③ 群像关系总纲（系统自动展开关系网）</label>
+                  <input value={relation} onChange={e => setRelation(e.target.value)} className={inputCls} placeholder="一句话说清这群人和你的关系" />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-obsidian/70 mb-1.5">④ 同框开场 / 防串话底线</label>
+                  <input value={extra} onChange={e => setExtra(e.target.value)} className={inputCls} placeholder="如：严禁互相抢话、保持各自口吻" />
+                </div>
+
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                    <div>
+                      <label className="text-xs font-bold text-obsidian/70">⑤ 群像角色卡并列（可独立调整对你的称呼、关系与标签）</label>
+                      <div className="text-[11px] text-obsidian/45">每个角色对你的称呼和关系会自动写入顶部锁定指令与剧本杀关系图谱</div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] text-plum font-semibold">{cast.length} 张角色卡</span>
+                      <button
+                        type="button"
+                        onClick={addCastMember}
+                        disabled={cast.length >= 8}
+                        className="px-2.5 py-1 rounded-full bg-lavender text-plum text-[11px] font-bold hover:opacity-85 disabled:opacity-40 inline-flex items-center gap-1 transition"
+                      >
+                        <AppIcon name="add" size={11} /> 添加角色
+                      </button>
+                    </div>
+                  </div>
+                  <div className="grid sm:grid-cols-2 gap-3">
+                    {cast.map((m, idx) => (
+                      <div key={m.id || idx} className="rounded-2xl bg-surface p-3.5 border border-black/[0.06] space-y-2">
+                        <div className="flex items-center gap-2">
+                          <span className="w-5 h-5 rounded-full bg-obsidian text-white text-[10px] font-bold grid place-items-center shrink-0">
+                            {idx + 1}
+                          </span>
+                          <input
+                            value={m.name}
+                            onChange={e => updateCast(idx, 'name', e.target.value)}
+                            placeholder={`角色 ${idx + 1} 名字`}
+                            aria-label={`群像角色 ${idx + 1} 名字`}
+                            className="w-full bg-white rounded-xl border border-black/[0.07] px-3 py-1.5 text-xs font-bold text-obsidian outline-none focus:border-plum/50"
+                          />
+                          {cast.length > 2 && (
+                            <button
+                              type="button"
+                              onClick={() => removeCastMember(idx)}
+                              aria-label={`删除角色 ${m.name || idx + 1}`}
+                              title="移除该角色卡"
+                              className="min-w-[44px] min-h-[44px] rounded-xl bg-white border border-black/[0.07] text-obsidian/45 hover:text-rose-600 hover:border-rose-200 grid place-items-center shrink-0 transition"
+                            >
+                              <AppIcon name="delete" size={12} />
+                            </button>
+                          )}
+                        </div>
+                        <label className="flex items-center gap-2 text-[10px] font-bold text-obsidian/50">
+                          年龄
+                          <input
+                            type="number"
+                            min="24"
+                            max="120"
+                            step="1"
+                            value={m.age ?? 24}
+                            onChange={e => updateCast(idx, 'age', e.target.value)}
+                            onBlur={e => updateCast(idx, 'age', normalizeCastAge(e.target.value))}
+                            aria-label={`角色 ${idx + 1} 年龄`}
+                            className="w-20 bg-white rounded-xl border border-black/[0.07] px-2.5 py-1.5 text-xs text-obsidian outline-none focus:border-plum/50"
+                          />
+                        </label>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <div className="text-[10px] font-bold text-obsidian/50 mb-1">对你的称呼</div>
+                            <input
+                              value={m.callYou || ''}
+                              onChange={e => updateCast(idx, 'callYou', e.target.value)}
+                              placeholder="如：姐姐 / 小朋友"
+                              aria-label={`角色 ${idx + 1} 对你的称呼`}
+                              className="w-full bg-white rounded-xl border border-black/[0.07] px-2.5 py-1.5 text-xs text-plum font-semibold outline-none focus:border-plum/50"
+                            />
+                          </div>
+                          <div>
+                            <div className="text-[10px] font-bold text-obsidian/50 mb-1">与你的关系</div>
+                            <input
+                              value={m.relation || ''}
+                              onChange={e => updateCast(idx, 'relation', e.target.value)}
+                              placeholder="如：傲娇年下 / 死对头"
+                              aria-label={`角色 ${idx + 1} 与你的关系`}
+                              className="w-full bg-white rounded-xl border border-black/[0.07] px-2.5 py-1.5 text-xs text-obsidian outline-none focus:border-plum/50"
+                            />
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] font-bold text-obsidian/50 mb-1">性格与分工标签</div>
+                          <input
+                            value={m.tag}
+                            onChange={e => updateCast(idx, 'tag', e.target.value)}
+                            placeholder="一句话性格/反差标签"
+                            aria-label={`角色 ${idx + 1} 性格标签`}
+                            className="w-full bg-white rounded-xl border border-black/[0.07] px-3 py-1.5 text-xs text-obsidian/80 outline-none focus:border-plum/50"
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <div className="grid sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-bold text-obsidian/70 mb-1.5">
+                      ① {preview.isAncient ? '身份等级与名号' : type === '女性' ? '她是谁 / 昵称' : '他是谁 / 昵称'}
+                    </label>
+                    <input
+                      value={name}
+                      ref={firstRequiredRef}
+                      aria-invalid={validationAttempted && !name.trim()}
+                      onChange={e => setName(e.target.value)}
+                      className={inputCls}
+                      placeholder={preview.isAncient ? '如：镇北侯世子 / 少阁主' : type === '女性' ? '如：温叙（独立策展人）' : '如：沈砚（建筑系研二学弟）'}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-obsidian/70 mb-1.5">
+                      ② {preview.isAncient ? '称呼礼制（怎么叫你）' : type === '年下' ? '核心称呼（如：姐姐）' : type === '女性' ? '她怎么叫你' : '他怎么叫你'}
+                    </label>
+                    <input
+                      value={callYou}
+                      aria-invalid={validationAttempted && !callYou.trim()}
+                      onChange={e => setCallYou(e.target.value)}
+                      className={inputCls}
+                      placeholder={preview.isAncient ? '如：姑娘 / 师姐' : '如：姐姐'}
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-obsidian/70 mb-1.5">③ 一句话关系定位</label>
+                  <input value={relation} aria-invalid={validationAttempted && !relation.trim()} onChange={e => setRelation(e.target.value)} className={inputCls} placeholder="一句话说明你们是什么关系" />
+                </div>
+
+                {type === '女性' && (
+                  <div>
+                    <label className="block text-xs font-bold text-obsidian/70 mb-1.5">
+                      ④ 外貌穿搭与氛围细节（女性向细化字段）
+                    </label>
+                    <input
+                      value={outfit}
+                      onChange={e => setOutfit(e.target.value)}
+                      className={inputCls}
+                      placeholder="如：米白羊绒开衫、银框细链眼镜、木质冷香"
+                    />
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-xs font-bold text-obsidian/70 mb-1.5">
+                    {type === '女性' ? '⑤ 代表台词（说话质感）' : type === '搞笑' ? '④ 高能台词示例（搞笑类型占比最高）' : preview.isAncient ? '④ 半文半白代表台词' : '④ 最戳的一句台词'}
+                  </label>
+                  <input value={quote} aria-invalid={validationAttempted && !quote.trim()} onChange={e => setQuote(e.target.value)} className={inputCls} placeholder="写一句最像他的话" />
+                </div>
+
+                {type !== '女性' && (
+                  <div>
+                    <label className="block text-xs font-bold text-obsidian/70 mb-1.5">
+                      ⑤ {type === '纯爱' ? '日常作息与碎事记忆（已删占有欲）' : '雷点底线 / 核心规则补充'}
+                    </label>
+                    <input
+                      value={extra}
+                      aria-invalid={validationAttempted && !extra.trim()}
+                      onChange={e => setExtra(e.target.value)}
+                      className={inputCls}
+                      placeholder={type === '纯爱' ? '如：十一点催喝热牛奶、记得你不吃香菜' : '如：严禁代打、不查手机不限制社交'}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+
+
+
+            {playMode === '短期剧本' && (
+              <div className="mt-5 rounded-2xl p-4 bg-lavender/65 border border-plum/20 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-bold text-plum inline-flex items-center gap-1.5">
+                    <AppIcon name="target" size={14} /> 短期剧本专属配置（仅补 2 项即可通关）
+                  </div>
+                  <span className="text-[11px] font-semibold text-obsidian/55">自动生成 HE / BE / 隐藏结局</span>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-obsidian/70 mb-1">开局冲突情境</label>
+                  <input
+                    value={scenarioHook}
+                    onChange={e => setScenarioHook(e.target.value)}
+                    className="w-full rounded-xl bg-white border border-black/[0.08] px-3.5 py-2.5 text-xs text-obsidian outline-none focus:border-plum/50"
+                    placeholder="如：冷战第 3 天，今晚下雨他拎着夜宵回来……"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-obsidian/70 mb-1">通关核心目标</label>
+                  <input
+                    value={scenarioGoal}
+                    onChange={e => setScenarioGoal(e.target.value)}
+                    className="w-full rounded-xl bg-white border border-black/[0.08] px-3.5 py-2.5 text-xs text-obsidian outline-none focus:border-plum/50"
+                    placeholder="如：15 轮内戳破他的嘴硬防线"
+                  />
+                </div>
+              </div>
+            )}
+
+
+          </section>
+
+          <details open={showAdvanced} onToggle={event => setShowAdvanced(event.currentTarget.open)} className="group min-w-0">
+            <summary className="list-none cursor-pointer rounded-[20px] sm:rounded-[24px] border border-plum/20 bg-lavender/45 p-5 sm:p-6 lg:p-7 min-h-[56px] flex items-center justify-between gap-4 [&::-webkit-details-marker]:hidden">
+              <span className="min-w-0"><span className="block text-base font-bold text-obsidian">高级设置 · 已使用默认配置</span><span className="block mt-1 text-xs leading-relaxed text-obsidian/60 break-words">玩法：{playMode} · 原型：{customArchetypeLabel.trim() || type} · 世界观：{worldview === '__custom__' ? (customWorldviewName || '自定义') : worldview} · 关系阶段：{relationshipStage === '__custom__' ? (customStageName || '自定义') : relationshipStage}</span></span>
+              <span className="shrink-0 rounded-full bg-white px-3 py-1.5 text-xs font-bold text-plum group-open:bg-plum group-open:text-white">{showAdvanced ? '收起' : '展开'}</span>
+            </summary>
           {/* ① 模式流派、原型与语气、关系阶段、世界观舞台 */}
-          <section className="bg-white rounded-3xl p-5 md:p-6 border border-black/[0.06] space-y-6">
+          <section className="bg-white rounded-[20px] sm:rounded-[24px] p-5 sm:p-6 lg:p-7 border border-black/[0.06] space-y-6 min-w-0">
             <div className="flex items-center justify-between gap-2">
               <div>
                 <div className="text-[11px] font-bold tracking-widest text-[#8b84b8]">
-                  STEP 01 · 玩法流派、原型反差、关系阶段与世界观舞台
+                  玩法流派、原型反差、关系阶段与世界观舞台
                 </div>
                 <h2 className="text-lg font-bold text-obsidian mt-0.5">定好情绪张力、舞台细节与关系边界</h2>
               </div>
@@ -678,7 +1068,7 @@ export default function WorkshopPage() {
               </div>
 
               {/* 对应模式下的细化流派 + 自定义流派 */}
-              <div className="grid grid-cols-2 gap-2 mt-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-2.5">
                 {currentFlavors.map(f => {
                   const active = playFlavor === f.id
                   return (
@@ -706,7 +1096,7 @@ export default function WorkshopPage() {
                     setPlayFlavor('__custom__')
                     setSaved(false)
                   }}
-                  className={`col-span-2 p-2.5 rounded-2xl border text-left transition flex items-center justify-between gap-2 ${
+                    className={`col-span-full p-3.5 min-h-[80px] rounded-2xl border text-left transition flex items-center justify-between gap-2 ${
                     playFlavor === '__custom__'
                       ? 'bg-lavender/90 border-plum/45 text-obsidian'
                       : 'bg-white border-dashed border-plum/30 text-obsidian/75 hover:border-plum/50'
@@ -745,7 +1135,7 @@ export default function WorkshopPage() {
                 <span className="text-xs font-bold text-obsidian/70">2. 核心关系原型（覆盖高张力宿敌 / 破镜 / 竹马 / 暗执）</span>
                 <span className="text-[11px] font-semibold text-obsidian/45">{PERSONA_TYPES.length} 种原型 + 自定义</span>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
                 {PERSONA_TYPES.map(t => {
                   const active = type === t.id
                   return (
@@ -753,7 +1143,7 @@ export default function WorkshopPage() {
                       key={t.id}
                       type="button"
                       onClick={() => applyPreset(t.id, worldview)}
-                      className={`p-3 rounded-2xl border text-left transition ${
+                      className={`p-3.5 min-h-[80px] rounded-2xl border text-left transition ${
                         active
                           ? 'bg-obsidian text-white border-obsidian shadow-sm'
                           : 'bg-surface/70 text-obsidian border-black/[0.06] hover:border-plum/35 hover:bg-lavender/45'
@@ -885,7 +1275,7 @@ export default function WorkshopPage() {
                   当前：{preview.effectiveStage}
                 </span>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 {RELATIONSHIP_STAGES.map(st => {
                   const active = relationshipStage === st.id
                   return (
@@ -924,7 +1314,7 @@ export default function WorkshopPage() {
                     setRelationshipStage('__custom__')
                     setSaved(false)
                   }}
-                  className={`col-span-2 sm:col-span-4 p-2.5 rounded-2xl border text-left transition flex items-center justify-between gap-2 ${
+                    className={`col-span-full p-3.5 min-h-[80px] rounded-2xl border text-left transition flex items-center justify-between gap-2 ${
                     relationshipStage === '__custom__'
                       ? 'bg-obsidian text-white border-obsidian shadow-sm'
                       : 'bg-white border-dashed border-plum/30 text-obsidian hover:border-plum/50'
@@ -1465,438 +1855,76 @@ export default function WorkshopPage() {
             </div>
           </section>
 
-          {/* ② 用户只需填 5 项 + 角色画像上传 */}
-          <section className="bg-white rounded-3xl p-5 md:p-6 border border-black/[0.06]">
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-5">
+          {/* 反应表：事件极性与数值由角色配置，服务端按同一表结算 */}
+          <section className="bg-white rounded-[20px] sm:rounded-[24px] p-5 sm:p-6 lg:p-7 border border-black/[0.06] space-y-3 min-w-0">
+            <div className="flex items-center justify-between gap-2">
               <div>
-                <div className="text-[11px] font-bold tracking-widest text-[#8b84b8]">STEP 02 · 轻填写不填表 + 立绘封面</div>
-                <h2 className="text-lg font-bold text-obsidian mt-0.5">
-                  {type === '群像' ? `只需填 5 项（含 ${cast.length} 位独立称呼/关系卡）` : '只需填这 5 项，系统自动展开约 2000 字'}
-                </h2>
+                <div className="text-sm font-bold text-obsidian">7. 事件反应表（反应方向与幅度）</div>
+                <div className="text-[11px] text-obsidian/55 mt-1">未配置事件回落到系统默认模板；可填写未启用维度，底层仍会保存。</div>
               </div>
-              <span className="text-xs text-plum font-semibold bg-lavender px-3 py-1 rounded-full">
-                已实时生成 {preview.archiveCharCount.toLocaleString()} 字完整档案 ↓
-              </span>
+              <CustomSelect id="reaction-event" ariaLabel="反应事件" value={reactionEvent} onChange={setReactionEvent} options={BOND_EVENT_TYPES.map(([value, label]) => ({ value, label }))} className="sm:w-56" size="sm" />
             </div>
-
-            {type === '群像' ? (
-              <div className="space-y-4">
-                <div className="grid sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-bold text-obsidian/70 mb-1.5">
-                      ① {preview.isAncient ? '宗门 / 府邸舞台' : '合租 / 场景舞台'}
-                    </label>
-                    <input value={name} onChange={e => setName(e.target.value)} className={inputCls} placeholder="如：栖霞小院合租企划" />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-obsidian/70 mb-1.5">
-                      ② 默认兜底称呼（某角色留空时使用）
-                    </label>
-                    <input value={callYou} onChange={e => setCallYou(e.target.value)} className={inputCls} placeholder="如：小满 / 小师妹" />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-obsidian/70 mb-1.5">③ 群像关系总纲（系统自动展开关系网）</label>
-                  <input value={relation} onChange={e => setRelation(e.target.value)} className={inputCls} placeholder="一句话说清这群人和你的关系" />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-obsidian/70 mb-1.5">④ 同框开场 / 防串话底线</label>
-                  <input value={extra} onChange={e => setExtra(e.target.value)} className={inputCls} placeholder="如：严禁互相抢话、保持各自口吻" />
-                </div>
-
-                <div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-                    <div>
-                      <label className="text-xs font-bold text-obsidian/70">⑤ 群像角色卡并列（可独立调整对你的称呼、关系与标签）</label>
-                      <div className="text-[11px] text-obsidian/45">每个角色对你的称呼和关系会自动写入顶部锁定指令与剧本杀关系图谱</div>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-[11px] text-plum font-semibold">{cast.length} 张角色卡</span>
-                      <button
-                        type="button"
-                        onClick={addCastMember}
-                        disabled={cast.length >= 8}
-                        className="px-2.5 py-1 rounded-full bg-lavender text-plum text-[11px] font-bold hover:opacity-85 disabled:opacity-40 inline-flex items-center gap-1 transition"
-                      >
-                        <AppIcon name="add" size={11} /> 添加角色
-                      </button>
-                    </div>
-                  </div>
-                  <div className="grid sm:grid-cols-2 gap-3">
-                    {cast.map((m, idx) => (
-                      <div key={m.id || idx} className="rounded-2xl bg-surface p-3.5 border border-black/[0.06] space-y-2">
-                        <div className="flex items-center gap-2">
-                          <span className="w-5 h-5 rounded-full bg-obsidian text-white text-[10px] font-bold grid place-items-center shrink-0">
-                            {idx + 1}
-                          </span>
-                          <input
-                            value={m.name}
-                            onChange={e => updateCast(idx, 'name', e.target.value)}
-                            placeholder={`角色 ${idx + 1} 名字`}
-                            aria-label={`群像角色 ${idx + 1} 名字`}
-                            className="w-full bg-white rounded-xl border border-black/[0.07] px-3 py-1.5 text-xs font-bold text-obsidian outline-none focus:border-plum/50"
-                          />
-                          {cast.length > 2 && (
-                            <button
-                              type="button"
-                              onClick={() => removeCastMember(idx)}
-                              aria-label={`删除角色 ${m.name || idx + 1}`}
-                              title="移除该角色卡"
-                              className="w-7 h-7 rounded-xl bg-white border border-black/[0.07] text-obsidian/45 hover:text-rose-600 hover:border-rose-200 grid place-items-center shrink-0 transition"
-                            >
-                              <AppIcon name="delete" size={12} />
-                            </button>
-                          )}
-                        </div>
-                        <label className="flex items-center gap-2 text-[10px] font-bold text-obsidian/50">
-                          年龄
-                          <input
-                            type="number"
-                            min="24"
-                            max="120"
-                            step="1"
-                            value={m.age ?? 24}
-                            onChange={e => updateCast(idx, 'age', e.target.value)}
-                            onBlur={e => updateCast(idx, 'age', normalizeCastAge(e.target.value))}
-                            aria-label={`角色 ${idx + 1} 年龄`}
-                            className="w-20 bg-white rounded-xl border border-black/[0.07] px-2.5 py-1.5 text-xs text-obsidian outline-none focus:border-plum/50"
-                          />
-                        </label>
-                        <div className="grid grid-cols-2 gap-2">
-                          <div>
-                            <div className="text-[10px] font-bold text-obsidian/50 mb-1">对你的称呼</div>
-                            <input
-                              value={m.callYou || ''}
-                              onChange={e => updateCast(idx, 'callYou', e.target.value)}
-                              placeholder="如：姐姐 / 小朋友"
-                              aria-label={`角色 ${idx + 1} 对你的称呼`}
-                              className="w-full bg-white rounded-xl border border-black/[0.07] px-2.5 py-1.5 text-xs text-plum font-semibold outline-none focus:border-plum/50"
-                            />
-                          </div>
-                          <div>
-                            <div className="text-[10px] font-bold text-obsidian/50 mb-1">与你的关系</div>
-                            <input
-                              value={m.relation || ''}
-                              onChange={e => updateCast(idx, 'relation', e.target.value)}
-                              placeholder="如：傲娇年下 / 死对头"
-                              aria-label={`角色 ${idx + 1} 与你的关系`}
-                              className="w-full bg-white rounded-xl border border-black/[0.07] px-2.5 py-1.5 text-xs text-obsidian outline-none focus:border-plum/50"
-                            />
-                          </div>
-                        </div>
-                        <div>
-                          <div className="text-[10px] font-bold text-obsidian/50 mb-1">性格与分工标签</div>
-                          <input
-                            value={m.tag}
-                            onChange={e => updateCast(idx, 'tag', e.target.value)}
-                            placeholder="一句话性格/反差标签"
-                            aria-label={`角色 ${idx + 1} 性格标签`}
-                            className="w-full bg-white rounded-xl border border-black/[0.07] px-3 py-1.5 text-xs text-obsidian/80 outline-none focus:border-plum/50"
-                          />
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
+            <div className="flex flex-wrap gap-1.5">
+              {Object.keys(BOND_REACTION_PRESETS).map(label => <button key={label} type="button" onClick={() => { setBondReactions(prev => ({ ...prev, ...BOND_REACTION_PRESETS[label] })); setSaved(false); setPublishedId(null) }} className="px-2.5 py-1.5 rounded-full bg-lavender text-plum text-[11px] font-semibold hover:bg-plum hover:text-white transition">套用{label}预设</button>)}
+            </div>
+            <div className="rounded-2xl border border-dashed border-plum/25 bg-lavender/25 p-3 space-y-2">
+              <div className="text-xs font-bold text-plum">个体敏感词（命中后叠加到事件增量）</div>
+              <div className="grid md:grid-cols-[1fr_1.5fr_1.5fr_auto] gap-2">
+                <input value={keywordWord} onChange={e => setKeywordWord(e.target.value)} className="rounded-xl border border-black/[0.08] px-3 py-2 text-xs" placeholder="词，如：全名" />
+                <input value={keywordDeltaText} onChange={e => setKeywordDeltaText(e.target.value)} className="rounded-xl border border-black/[0.08] px-3 py-2 text-xs" placeholder="增量，如 亲密度:5, 爱意值:2" />
+                <input value={keywordNote} onChange={e => setKeywordNote(e.target.value)} className="rounded-xl border border-black/[0.08] px-3 py-2 text-xs" placeholder="备注" />
+                <button type="button" className="rounded-xl bg-plum px-3 py-2 text-xs font-bold text-white" onClick={() => {
+                  const word = keywordWord.trim()
+                  if (!word) { setReactionDeltaError('请先填写敏感词。'); return }
+                  const parsed = parseReactionDeltas(keywordDeltaText, bondMetrics)
+                  if (parsed.error) { setReactionDeltaError(parsed.error); return }
+                  const { deltas } = parsed
+                  setReactionDeltaError('')
+                  setBondReactions(prev => ({ ...prev, keywords: { ...(prev.keywords || {}), [word]: { deltas, note: keywordNote.trim() } } }))
+                  setKeywordWord(''); setKeywordNote(''); setSaved(false); setPublishedId(null)
+                }}>添加/覆盖</button>
               </div>
-            ) : (
-              <div className="space-y-4">
-                <div className="grid sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-bold text-obsidian/70 mb-1.5">
-                      ① {preview.isAncient ? '身份等级与名号' : type === '女性' ? '她是谁 / 昵称' : '他是谁 / 昵称'}
-                    </label>
-                    <input
-                      value={name}
-                      onChange={e => setName(e.target.value)}
-                      className={inputCls}
-                      placeholder={preview.isAncient ? '如：镇北侯世子 / 少阁主' : type === '女性' ? '如：温叙（独立策展人）' : '如：沈砚（建筑系研二学弟）'}
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-obsidian/70 mb-1.5">
-                      ② {preview.isAncient ? '称呼礼制（怎么叫你）' : type === '年下' ? '核心称呼（如：姐姐）' : type === '女性' ? '她怎么叫你' : '他怎么叫你'}
-                    </label>
-                    <input
-                      value={callYou}
-                      onChange={e => setCallYou(e.target.value)}
-                      className={inputCls}
-                      placeholder={preview.isAncient ? '如：姑娘 / 师姐' : '如：姐姐'}
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-obsidian/70 mb-1.5">③ 一句话关系定位</label>
-                  <input value={relation} onChange={e => setRelation(e.target.value)} className={inputCls} placeholder="一句话说明你们是什么关系" />
-                </div>
-
-                {type === '女性' && (
-                  <div>
-                    <label className="block text-xs font-bold text-obsidian/70 mb-1.5">
-                      ④ 外貌穿搭与氛围细节（女性向细化字段）
-                    </label>
-                    <input
-                      value={outfit}
-                      onChange={e => setOutfit(e.target.value)}
-                      className={inputCls}
-                      placeholder="如：米白羊绒开衫、银框细链眼镜、木质冷香"
-                    />
-                  </div>
-                )}
-
-                <div>
-                  <label className="block text-xs font-bold text-obsidian/70 mb-1.5">
-                    {type === '女性' ? '⑤ 代表台词（说话质感）' : type === '搞笑' ? '④ 高能台词示例（搞笑类型占比最高）' : preview.isAncient ? '④ 半文半白代表台词' : '④ 最戳的一句台词'}
-                  </label>
-                  <input value={quote} onChange={e => setQuote(e.target.value)} className={inputCls} placeholder="写一句最像他的话" />
-                </div>
-
-                {type !== '女性' && (
-                  <div>
-                    <label className="block text-xs font-bold text-obsidian/70 mb-1.5">
-                      ⑤ {type === '纯爱' ? '日常作息与碎事记忆（已删占有欲）' : '雷点底线 / 核心规则补充'}
-                    </label>
-                    <input
-                      value={extra}
-                      onChange={e => setExtra(e.target.value)}
-                      className={inputCls}
-                      placeholder={type === '纯爱' ? '如：十一点催喝热牛奶、记得你不吃香菜' : '如：严禁代打、不查手机不限制社交'}
-                    />
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* 角色立绘 / 作品封面上传（发布广场与详情页全息卡展示） */}
-            <div className="mt-5 rounded-2xl p-4 bg-surface/90 border border-black/[0.06] space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <div className="text-xs font-bold text-obsidian inline-flex items-center gap-1.5">
-                    <AppIcon name="picture" size={14} className="text-plum" />
-                    角色立绘 / 作品封面图片（发布到广场展示用）
-                  </div>
-                  <div className="text-[11px] text-obsidian/50 mt-0.5">
-                    支持本地上传 JPG/PNG/WebP 立绘或头像，自动压缩保存并在广场瀑布流、全息卡正面与试聊页展示
-                  </div>
-                </div>
-                {coverImage && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCoverImage('')
-                      setPublishedId(null)
-                    }}
-                    className="px-2.5 py-1 rounded-full bg-white border border-black/[0.08] text-[11px] font-semibold text-obsidian/65 hover:text-rose-600 transition"
-                  >
-                    移除图片
-                  </button>
-                )}
-              </div>
-
-              <div className="grid sm:grid-cols-[132px_1fr] gap-4 items-center">
-                <label className="relative block aspect-[3/4] rounded-2xl overflow-hidden bg-white border border-dashed border-plum/35 hover:border-plum cursor-pointer group transition">
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={handleCoverUpload}
-                    className="sr-only"
-                    aria-label="上传角色图片"
-                  />
-                  {coverImage ? (
-                    <>
-                      <img
-                        src={coverImage}
-                        alt="角色封面预览"
-                        className={`w-full h-full ${coverImage.includes('/holo-pack/') ? 'object-contain p-2 bg-lavender/40' : 'object-cover'}`}
-                      />
-                      <span className="absolute inset-x-2 bottom-2 py-1 rounded-full bg-black/65 text-white text-[10px] font-bold text-center backdrop-blur-sm opacity-90 group-hover:opacity-100">
-                        点击更换图片
-                      </span>
-                    </>
-                  ) : (
-                    <div className="w-full h-full flex flex-col items-center justify-center p-3 text-center">
-                      <span className="w-9 h-9 rounded-full bg-lavender text-plum grid place-items-center mb-1.5">
-                        <AppIcon name="picture" size={17} />
-                      </span>
-                      <span className="text-xs font-bold text-obsidian">
-                        {uploadingCover ? '正在压缩…' : '上传角色图片'}
-                      </span>
-                      <span className="text-[10px] text-obsidian/45 mt-0.5">竖图 3:4 效果最佳</span>
-                    </div>
-                  )}
+              {Object.entries(bondReactions.keywords || {}).map(([word, config]) => <div key={word} className="flex items-center justify-between rounded-xl bg-white px-3 py-2 text-[11px]">
+                <span><b>{word}</b> · {visibleDeltas(config.deltas) || '零增量'}{config.note ? ` · ${config.note}` : ''}</span>
+                <button type="button" className="text-rose-600" onClick={() => setBondReactions(prev => { const keywords = { ...(prev.keywords || {}) }; delete keywords[word]; return { ...prev, keywords } })}>删除</button>
+              </div>)}
+            </div>
+            {(() => {
+              const reaction = bondReactions[reactionEvent] || { valence: 'neutral', deltas: {}, moodTag: '', note: '' }
+              const setReaction = (field, value) => { setBondReactions(prev => ({ ...prev, [reactionEvent]: { ...prev[reactionEvent], [field]: value } })); setSaved(false); setPublishedId(null) }
+              const warnings = preview.bondReactionWarnings || []
+              return <div className="grid sm:grid-cols-2 gap-3">
+                <label className="text-xs text-obsidian/70">反应极性
+                  <CustomSelect id="reaction-valence" ariaLabel="反应极性" value={reaction.valence || 'neutral'} onChange={nextValue => setReaction('valence', nextValue)} options={['positive', 'negative', 'neutral', 'mixed'].map(value => ({ value, label: VALENCE_LABELS[value] }))} className="mt-1 w-full" size="sm" />
                 </label>
-
-                <div className="space-y-3">
-                  <div>
-                    <div className="text-[11px] font-bold text-obsidian/65 mb-1.5">或直接选用原型立绘示例：</div>
-                    <div className="flex flex-wrap gap-2">
-                      {SAMPLE_COVERS.map(sc => {
-                        const active = coverImage === sc.src
-                        return (
-                          <button
-                            key={sc.src}
-                            type="button"
-                            onClick={() => {
-                              setCoverImage(sc.src)
-                              setPublishedId(null)
-                            }}
-                            className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold inline-flex items-center gap-1.5 transition ${
-                              active
-                                ? 'bg-obsidian text-white border-obsidian'
-                                : 'bg-white text-obsidian/75 border-black/[0.08] hover:border-plum/35'
-                            }`}
-                          >
-                            <img src={sc.src} alt={sc.label} className="w-4 h-4 rounded object-contain" />
-                            {sc.label}
-                          </button>
-                        )
-                      })}
-                    </div>
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-bold text-obsidian/65 mb-1">发布署名（展示在广场笔记角标）</label>
-                    <input
-                      value={authorName}
-                      onChange={e => {
-                        setAuthorName(e.target.value)
-                        setPublishedId(null)
-                      }}
-                      className="w-full rounded-xl bg-white border border-black/[0.08] px-3 py-2 text-xs text-obsidian outline-none focus:border-plum/50"
-                      placeholder="如：阿满 / 你的共创昵称"
-                    />
-                  </div>
-                  {uploadError && (
-                    <div className="text-[11px] font-semibold text-rose-600">{uploadError}</div>
-                  )}
+                <label className="text-xs text-obsidian/70">维度增量（使用中文维度名，如「爱意值:4, 性欲:3」）
+                  <input value={reactionDeltaDraft} onChange={e => setReactionDeltaDraft(e.target.value)} onBlur={() => {
+                    const parsed = parseReactionDeltas(reactionDeltaDraft, bondMetrics)
+                    if (parsed.error) { setReactionDeltaError(parsed.error); return }
+                    setReactionDeltaError('')
+                    setReaction('deltas', parsed.deltas)
+                  }} placeholder="如：爱意值:4, 性欲:3" className="mt-1 w-full rounded-xl border border-black/[0.08] px-3 py-2 text-xs" />
+                </label>
+                {reactionDeltaError && <p className="md:col-span-2 text-xs text-rose-700" role="alert">{reactionDeltaError}</p>}
+                <label className="text-xs text-obsidian/70">心情标签
+                  <input maxLength="40" value={reaction.moodTag || ''} onChange={e => setReaction('moodTag', e.target.value)} className="mt-1 w-full rounded-xl border border-black/[0.08] px-3 py-2 text-xs" placeholder="如：刺痛退让 · 心口发冷" />
+                </label>
+                <label className="text-xs text-obsidian/70">创作者备注
+                  <input value={reaction.note || ''} onChange={e => setReaction('note', e.target.value)} className="mt-1 w-full rounded-xl border border-black/[0.08] px-3 py-2 text-xs" placeholder="只给创作者，不注入台词" />
+                </label>
+                <div className="md:col-span-2 rounded-xl bg-lavender/50 px-3 py-2 text-[11px] text-obsidian/70">
+                  预览：{Object.entries(reaction.deltas || {}).length ? Object.entries(reaction.deltas).map(([k, v]) => `${metricLabel(k)}${v >= 0 ? '+' : ''}${v}`).join(' · ') : '零增量'}；普通闲聊默认零增量。
+                  {reactionEvent === 'insult' && /positive/.test(reaction.valence || '') && <span className="ml-2 text-amber-700">提示：辱骂配置为正向反应，请确认是否为反常规人设。</span>}
                 </div>
+                {warnings.length > 0 && <div className="md:col-span-2 rounded-xl bg-amber-50 px-3 py-2 text-[11px] text-amber-800">一致性提示：{warnings.join('；')}</div>}
               </div>
-            </div>
-
-            {playMode === '短期剧本' && (
-              <div className="mt-5 rounded-2xl p-4 bg-lavender/65 border border-plum/20 space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="text-xs font-bold text-plum inline-flex items-center gap-1.5">
-                    <AppIcon name="target" size={14} /> 短期剧本专属配置（仅补 2 项即可通关）
-                  </div>
-                  <span className="text-[11px] font-semibold text-obsidian/55">自动生成 HE / BE / 隐藏结局</span>
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-obsidian/70 mb-1">开局冲突情境</label>
-                  <input
-                    value={scenarioHook}
-                    onChange={e => setScenarioHook(e.target.value)}
-                    className="w-full rounded-xl bg-white border border-black/[0.08] px-3.5 py-2.5 text-xs text-obsidian outline-none focus:border-plum/50"
-                    placeholder="如：冷战第 3 天，今晚下雨他拎着夜宵回来……"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-obsidian/70 mb-1">通关核心目标</label>
-                  <input
-                    value={scenarioGoal}
-                    onChange={e => setScenarioGoal(e.target.value)}
-                    className="w-full rounded-xl bg-white border border-black/[0.08] px-3.5 py-2.5 text-xs text-obsidian outline-none focus:border-plum/50"
-                    placeholder="如：15 轮内戳破他的嘴硬防线"
-                  />
-                </div>
-              </div>
-            )}
-
-            {/* 底部操作 */}
-            <div className="mt-6 pt-5 border-t border-black/[0.06] space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap gap-2.5">
-                  <button
-                    type="button"
-                    onClick={publishCard}
-                    disabled={publishing}
-                    className="btn-primary px-6 py-3 text-sm inline-flex items-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
-                  >
-                    <AppIcon name="send" size={15} />
-                    {publishing
-                      ? '提交中…'
-                      : publishedId
-                        ? '已发布到广场 · 点击更新'
-                        : '发布到广场展示'}
-                  </button>
-                  <button type="button" onClick={saveCard} className="btn-ghost px-5 py-3 text-sm inline-flex items-center gap-2">
-                    <AppIcon name="selected" size={15} />
-                    {saved ? '已保存到本地' : '保存角色卡'}
-                  </button>
-                  <button type="button" onClick={copyPrompt} className="btn-ghost px-4 py-3 text-sm inline-flex items-center gap-2">
-                    <AppIcon name="content" size={15} />
-                    {copied ? `已复制 ${preview.archiveCharCount} 字` : '一键复制档案'}
-                  </button>
-                </div>
-                <Link to="/app/holo" className="text-xs font-semibold text-plum hover:opacity-80 inline-flex items-center gap-1">
-                  去拆包体验 <AppIcon name="right" size={13} />
-                </Link>
-              </div>
-
-              {/* 机审拦截 / 审核状态提示 */}
-              {publishError && (
-                <div
-                  data-testid="publish-error"
-                  className="rounded-2xl px-3.5 py-3 text-xs font-semibold leading-relaxed"
-                  style={{ background: '#fef2f2', color: '#b91c1c', border: '1px solid rgba(185,28,28,.18)' }}
-                >
-                  <span className="inline-flex items-center gap-1.5">
-                    <AppIcon name="warn" size={13} />
-                    {publishError}
-                  </span>
-                </div>
-              )}
-
-              {publishStatus && (
-                <div
-                  data-testid="publish-status"
-                  className={`rounded-2xl px-3.5 py-3 text-xs font-semibold leading-relaxed ${
-                    publishStatus.type === 'success'
-                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/70'
-                      : publishStatus.type === 'pending'
-                        ? 'bg-lavender/75 text-plum border border-plum/25'
-                        : 'bg-surface text-obsidian/70 border border-black/[0.06]'
-                  }`}
-                >
-                  <span className="inline-flex items-center gap-1.5">
-                    <AppIcon name={publishStatus.type === 'success' ? 'selected' : 'calendar'} size={13} />
-                    {publishStatus.text}
-                  </span>
-                </div>
-              )}
-
-              {publishedId && (
-                <div className="rounded-2xl bg-lavender/75 border border-plum/25 p-3.5 flex flex-wrap items-center justify-between gap-3">
-                  <div className="text-xs text-obsidian font-semibold inline-flex items-center gap-2">
-                    <AppIcon name="selected" size={15} className="text-plum" />
-                    <span>
-                      「{preview.effectiveName}」已发布！已携带{coverImage ? '你的角色立绘与' : ''}剧本杀开本导览上架至发现广场。
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Link
-                      to="/app?tab=square"
-                      className="px-3.5 py-1.5 rounded-full bg-white text-obsidian text-xs font-bold border border-black/[0.08] hover:border-plum/40 transition"
-                    >
-                      去广场看瀑布流 →
-                    </Link>
-                    <Link
-                      to={`/app/char/${publishedId}`}
-                      className="px-3.5 py-1.5 rounded-full bg-obsidian text-white text-xs font-bold hover:opacity-90 transition"
-                    >
-                      打开剧本杀开本页 →
-                    </Link>
-                  </div>
-                </div>
-              )}
-            </div>
+            })()}
           </section>
-        </div>
 
-        {/* 右侧：实时生成引擎预览 + 系统自动补全 */}
-        <div className="lg:col-span-5 space-y-5 lg:sticky lg:top-24">
+        <details className="space-y-5">
+          <summary className="list-none cursor-pointer rounded-2xl bg-white border border-plum/20 px-4 py-3 text-sm font-bold text-obsidian [&::-webkit-details-marker]:hidden">
+            实时试聊与动态权重预览
+          </summary>
           {/* 实时试聊 + 动态权重 */}
           <section className="bg-white rounded-3xl p-5 md:p-6 border border-black/[0.06]">
             <div className="flex items-center justify-between gap-2 mb-3">
@@ -2100,17 +2128,24 @@ export default function WorkshopPage() {
               </div>
             )}
           </section>
-        </div>
+        </details>
+          </details>
+        <section className="mt-6 rounded-2xl bg-white border border-dashed border-plum/25 p-5 space-y-3">
+          <div className="text-sm font-bold text-obsidian">生成完整档案</div>
+          <p className="text-xs text-obsidian/60">当前缺少：{missingRequired.length ? missingRequired.join('、') : '无'}。</p>
+          {validationAttempted && missingRequired.length > 0 && <div role="alert" className="rounded-xl bg-rose-50 p-3 text-sm text-rose-700">请补齐：{missingRequired.join('、')}</div>}
+          <button type="button" onClick={generateArchive} className="w-full sm:w-auto sm:min-w-[200px] min-h-[48px] btn-primary px-5 py-2.5 text-sm">生成完整档案</button>
+        </section>
       </div>
-
-      {/* STEP 03 · 展开后的完整约 2000 字档案（外貌 / 背景 / 日常 / 情绪 / 规则全补齐，支持改单项不重填） */}
-      <section className="mt-8 bg-white rounded-3xl p-5 md:p-7 border border-black/[0.06]">
+      </div>}
+      {/* 完整档案与发布（外貌 / 背景 / 日常 / 情绪 / 规则全补齐，支持改单项不重填） */}
+      {step === 2 && generated && (<section className="w-full max-w-[1152px] mx-auto mt-8 px-4 sm:px-6 lg:px-8 bg-white rounded-[20px] sm:rounded-[24px] p-5 sm:p-6 lg:p-7 border border-black/[0.06] min-w-0" aria-labelledby="workshop-preview-title">
         <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 pb-5 border-b border-black/[0.06]">
           <div>
             <div className="text-[11px] font-bold tracking-widest text-[#8b84b8]">
-              STEP 03 · 系统已展开至约 2000 字完整人设档案（外貌 · 背景 · 日常 · 四维情绪 · 规则全补齐）
+              完整档案与发布 · 系统已展开至约 2000 字（外貌 · 背景 · 日常 · 四维情绪 · 规则全补齐）
             </div>
-            <h2 className="text-xl font-bold text-obsidian mt-1 flex flex-wrap items-center gap-2.5">
+            <h2 ref={previewHeadingRef} id="workshop-preview-title" tabIndex={-1} className="text-xl font-bold text-obsidian mt-1 flex flex-wrap items-center gap-2.5">
               <span>{preview.effectiveName} · 完整展开档案</span>
               <span className="px-3 py-1 rounded-full text-xs font-bold bg-plum text-white">
                 {preview.wordTarget}
@@ -2138,6 +2173,11 @@ export default function WorkshopPage() {
             )}
             <button
               type="button"
+              onClick={() => setStep(1)}
+              className="btn-ghost px-4 py-2.5 text-xs"
+            >返回修改快速设定</button>
+            <button
+              type="button"
               onClick={copyPrompt}
               className="btn-primary px-5 py-2.5 text-xs inline-flex items-center gap-1.5"
             >
@@ -2147,7 +2187,9 @@ export default function WorkshopPage() {
           </div>
         </div>
 
-        <div className="mt-6 grid md:grid-cols-2 gap-4">
+        <div className="mt-6 grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_320px] gap-6 items-start">
+          <div className="min-w-0 space-y-4">
+          <div className="grid grid-cols-1 gap-4">
           {preview.archiveSections.map((sec, idx) => {
             const isEditing = editingSectionId === sec.id
             const charLen = sec.content.replace(/\s+/g, '').length
@@ -2234,8 +2276,55 @@ export default function WorkshopPage() {
               </div>
             )
           })}
+          </div>
+          </div>
+
+          <aside className="min-w-0 space-y-5">
+            <section className="rounded-2xl bg-surface/90 border border-black/[0.06] p-4 space-y-4">
+              <div>
+                <div className="text-xs font-bold text-obsidian inline-flex items-center gap-1.5"><AppIcon name="picture" size={14} className="text-plum" />角色立绘 / 作品封面</div>
+                <p className="text-[11px] text-obsidian/50 mt-1">5:7 透明立绘预览，发布至广场时使用。</p>
+              </div>
+              <div className="flex justify-center">
+                <label className="relative block w-full max-w-[240px] aspect-[5/7] rounded-2xl overflow-hidden border border-dashed border-plum/35 cursor-pointer" style={{ background: 'radial-gradient(circle at 50% 36%, #fce7e9, #aa97c9 70%, #554c85)' }}>
+                  <input type="file" accept="image/*" onChange={handleCoverUpload} disabled={uploadingCover} className="sr-only" aria-label="上传角色图片" />
+                  {coverImage ? <img src={coverImage} alt="角色封面预览" className="w-full h-full object-contain p-1" /> : <div className="w-full h-full grid place-items-center text-center p-3 text-xs font-bold text-obsidian">上传角色图片</div>}
+                  {uploadingCover && <span className="absolute inset-0 grid place-items-center bg-black/60 text-white text-xs font-bold">正在抠出人物…</span>}
+                </label>
+                {coverImage && (
+                  <button type="button" onClick={() => { setCoverImage(''); setPublishedId(null) }} className="mt-2 px-3 py-1.5 rounded-full bg-white border border-black/[0.08] text-[11px] font-semibold text-obsidian/70 hover:text-rose-600 transition">
+                    清除封面
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {SAMPLE_COVERS.map(sc => <button key={sc.src} type="button" onClick={() => { setCoverImage(sc.src); setPublishedId(null) }} className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold ${coverImage === sc.src ? 'bg-obsidian text-white' : 'bg-white text-obsidian/75 border-black/[0.08]'}`}><img src={sc.src} alt={sc.label} className="w-4 h-4 rounded object-contain inline-block mr-1" />{sc.label}</button>)}
+              </div>
+              <label className="block text-[11px] font-bold text-obsidian/65">发布署名<input value={authorName} onChange={e => { setAuthorName(e.target.value); setPublishedId(null) }} className="mt-1 w-full rounded-xl bg-white border border-black/[0.08] px-3 py-2 text-xs font-normal" placeholder="如：阿满 / 你的共创昵称" /></label>
+              {uploadError && (
+                <div className="space-y-2">
+                  <div className="text-[11px] font-semibold text-rose-600">{uploadError}</div>
+                  <button type="button" onClick={() => { setUploadError(''); document.querySelector('input[aria-label="上传角色图片"]')?.click() }} className="btn-ghost min-h-[40px] px-3 py-2 text-xs">
+                    重新上传 / 重试抠图
+                  </button>
+                </div>
+              )}
+            </section>
+
+            <section className="rounded-2xl bg-white border border-black/[0.06] p-4 space-y-3">
+              <HumanVerification onToken={setPublishTurnstileToken} resetKey={publishChallengeKey} />
+              <p className="text-xs text-obsidian/55">本地保存与发布状态分开显示；发布需登录并完成验证。</p>
+              <button type="button" onClick={publishCard} disabled={publishing} className="btn-primary w-full min-h-[48px] px-4 py-3 text-sm disabled:opacity-60">{publishing ? '提交中…' : publishedId ? '已发布到广场 · 点击更新' : '发布至广场'}</button>
+              <button type="button" onClick={saveCard} className="btn-ghost w-full min-h-[44px] px-4 py-3 text-sm">{saved ? '已保存到本地' : '保存角色卡'}</button>
+              <button type="button" onClick={() => setStep(1)} className="btn-ghost w-full min-h-[44px] px-4 py-3 text-sm">返回修改</button>
+              <button type="button" onClick={copyPrompt} className="btn-ghost w-full min-h-[44px] px-4 py-3 text-sm">{copied ? `已复制 ${preview.archiveCharCount} 字` : '一键复制档案'}</button>
+              {publishError && <div data-testid="publish-error" className="rounded-xl bg-rose-50 p-3 text-xs text-rose-700">{publishError}</div>}
+              {publishStatus && <div data-testid="publish-status" className="rounded-xl bg-lavender/75 p-3 text-xs text-plum">{publishStatus.text}</div>}
+              {publishedId && <Link to={`/app/char/${publishedId}`} className="block text-center text-xs font-bold text-plum underline">打开已发布档案 →</Link>}
+            </section>
+          </aside>
         </div>
-      </section>
+      </section>)}
     </AppShell>
   )
 }

@@ -1,5 +1,7 @@
 /* 全息卡面，视觉语言取自 prism-holo-pack：卡面全息遮罩 + 金属框 + 哑光铭牌 + 3D 视差倾斜 + 3D 正反翻转 */
-.hc-wrap { perspective: 1100px; cursor: pointer; outline: none; }
+.hc-wrap { perspective: 1100px; cursor: pointer; outline: none; position: relative; }
+.hc-flip-btn--outside { top: 8px; right: 8px; z-index: 10; }
+.hc-wrap .hc-card { padding-top: 0; }
 .hc-wrap:focus-visible .hc-card { box-shadow: 0 0 0 2px var(--aura), 0 24px 60px -20px rgba(0,0,0,.8); }
 
 .hc-card {
@@ -11,6 +13,8 @@
   transition: transform .55s cubic-bezier(.22,1,.36,1), box-shadow .3s;
   box-shadow: 0 18px 40px -18px rgba(0,0,0,.75);
   will-change: transform;
+  --rx: 0deg; --ry: 0deg; --mx: 50%; --my: 50%;
+  transform: perspective(1000px) rotateX(var(--rx)) rotateY(calc(var(--ry) + var(--flip-angle, 0deg)));
 }
 .hc-card.is-tilting {
   transition: transform .14s cubic-bezier(.22,1,.36,1), box-shadow .3s;
@@ -58,6 +62,9 @@
   border: 1px solid rgba(255, 255, 255, 0.28);
   backdrop-filter: blur(8px);
   cursor: pointer;
+  min-width: 44px;
+  min-height: 44px;
+  justify-content: center;
   transition: transform .15s, background .2s;
 }
 .hc-flip-btn:hover {
@@ -250,7 +257,7 @@
 }
 
 .hc-back-go {
-  padding: 4px 9px;
+  min-height: 44px; min-width: 44px; padding: 4px 9px;
   border-radius: 999px;
   font-size: 10px;
   font-weight: 800;
@@ -271,10 +278,26 @@
   transform: translateZ(18px);
   pointer-events:none;
 }
-.hc-art--cover img {
-  object-fit: cover;
-  filter: none;
-  transform: none;
+/* 透明人物 PNG 站在卡面渐变前，独立移动与投影构成纵深。 */
+.hc-art--portrait { isolation: isolate; background: var(--win); }
+.hc-art--portrait .hc-art-foreground {
+  z-index: 1;
+  object-fit: contain;
+  object-position: center bottom;
+  transform: translate3d(var(--portrait-shift-x, 0px), var(--portrait-shift-y, 0px), 0) scale(1.05);
+  filter: drop-shadow(10px 18px 10px rgba(0,0,0,.38));
+  transition: transform .2s ease-out;
+}
+.hc-art-depth {
+  position: absolute; inset: 0; z-index: 2; pointer-events: none;
+  background: linear-gradient(180deg, rgba(255,255,255,.13), transparent 32%, rgba(9,8,19,.04) 55%, rgba(9,8,19,.58));
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.25), inset 0 -16px 28px rgba(7,6,15,.25);
+}
+.hc-art--portrait ~ .hc-holo { opacity: .28; }
+
+@media (prefers-reduced-motion: reduce) {
+  .hc-card, .hc-card.is-tilting, .hc-art--portrait .hc-art-foreground { transition: none; }
+  .hc-art--portrait .hc-art-foreground { transform: scale(1.075); }
 }
 
 /* 全息虹彩层：随倾角移动 */
@@ -283,12 +306,12 @@
   background: repeating-linear-gradient(115deg,
     rgba(255,117,168,.35) 0%, rgba(255,209,102,.3) 5%, rgba(158,255,135,.3) 10%,
     rgba(102,227,255,.32) 15%, rgba(156,138,255,.35) 20%, rgba(255,117,168,.35) 25%);
-  background-size: 260% 260%;
+  background-size: 260% 260%; background-position: var(--mx) var(--my);
   opacity:.55;
 }
 .hc-glare {
   position:absolute; inset:0; pointer-events:none; mix-blend-mode:screen;
-  background: radial-gradient(60% 50% at var(--gx,50%) var(--gy,30%), rgba(255,255,255,.55), transparent 70%);
+  background: radial-gradient(60% 50% at var(--mx,50%) var(--my,30%), rgba(255,255,255,.55), transparent 70%);
 }
 
 .hc-plaque {

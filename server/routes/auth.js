@@ -21,6 +21,7 @@ import {
 import { sendCode } from '../services/mailer.js'
 import { checkSocialLinks } from '../services/moderation.js'
 import { RULES, clientIp, consume } from '../middleware/rateLimit.js'
+import { requireHumanVerification } from '../services/turnstile.js'
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
 const EMAIL_CODE_TTL_MS = 5 * 60 * 1000
@@ -203,33 +204,15 @@ export function registerAuthRoutes(router) {
 
   router.post('/api/auth/register', async (ctx) => {
     const email = normalizeEmail(ctx.body.email)
-    const code = String(ctx.body.code || '').trim()
     const password = String(ctx.body.password || '')
     const nickname = String(ctx.body.nickname || '').trim()
 
     if (!EMAIL_RE.test(email)) throw errors.validation('邮箱格式不正确')
-    if (!code) throw errors.validation('验证码不能为空')
     if (password.length < 8) throw errors.validation('密码长度至少 8 位')
     if (password.length > 72) throw errors.validation('密码长度不能超过 72 位')
     if (nickname && nickname.length > 24) throw errors.validation('昵称不能超过 24 字')
     if (ctx.db.get('SELECT id FROM users WHERE email = ?', email)) throw errors.conflict('该邮箱已注册')
-
-    const verification = ctx.db.get(
-      `SELECT * FROM email_verifications WHERE email = ? AND purpose = 'register' AND consumed_at IS NULL
-        ORDER BY created_at DESC LIMIT 1`,
-      email,
-    )
-    if (!verification) throw errors.validation('请先获取邮箱验证码')
-    if (verification.expires_at && new Date(verification.expires_at).getTime() <= Date.now()) {
-      throw errors.validation('验证码已过期，请重新获取')
-    }
-    if (Number(verification.attempts) >= 5) {
-      throw errors.rateLimited('验证码错误次数过多，请重新获取验证码')
-    }
-    if (sha256(`${email}:register:${code}`) !== verification.code_hash) {
-      ctx.db.run('UPDATE email_verifications SET attempts = attempts + 1 WHERE id = ?', verification.id)
-      throw errors.unauthorized('验证码不正确')
-    }
+    await requireHumanVerification(ctx)
 
     const userId = `u_${crypto.randomBytes(4).toString('hex')}`
     const token = createMcpToken(userId)
@@ -269,7 +252,6 @@ export function registerAuthRoutes(router) {
         userId,
         now,
       )
-      ctx.db.run('UPDATE email_verifications SET consumed_at = ? WHERE id = ?', now, verification.id)
       return token
     })
 

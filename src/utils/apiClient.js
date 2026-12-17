@@ -547,7 +547,14 @@ export async function apiRequest(path, options = {}) {
     throw new ApiError('会话已切换，请重试。', { code: 'SESSION_CHANGED' })
   }
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeout)
+  let timedOut = false
+  let callerAborted = false
+  const timer = setTimeout(() => { timedOut = true; controller.abort() }, timeout)
+  const abortFromCaller = () => { callerAborted = true; controller.abort() }
+  if (signal) {
+    if (signal.aborted) abortFromCaller()
+    else signal.addEventListener('abort', abortFromCaller, { once: true })
+  }
   const { token, pendingLogout } = startSnapshot
 
   const requestHeaders = {
@@ -567,14 +574,17 @@ export async function apiRequest(path, options = {}) {
       headers: requestHeaders,
       credentials: 'include',
       body: body === undefined || body === null ? undefined : JSON.stringify(body),
-      signal: signal || controller.signal,
+      signal: controller.signal,
     })
-  } catch (err) {
+  } catch {
     clearTimeout(timer)
-    if (isSessionSnapshotActive(startSnapshot)) setBackendOnline(false)
-    throw new ApiError('后端不可达，已切换到本地模式', { status: 0, code: 'NETWORK_ERROR', offline: true })
+    if (signal) signal.removeEventListener('abort', abortFromCaller)
+    if (!callerAborted && isSessionSnapshotActive(startSnapshot)) setBackendOnline(false)
+    if (callerAborted) throw new ApiError('请求已取消', { status: 0, code: 'ABORTED', offline: false })
+    throw new ApiError(timedOut ? '连接超时，已切换到本地模式' : '后端不可达，已切换到本地模式', { status: 0, code: 'NETWORK_ERROR', offline: true })
   }
   clearTimeout(timer)
+  if (signal) signal.removeEventListener('abort', abortFromCaller)
 
   let payload = null
   try {
@@ -810,9 +820,9 @@ function startPolling(streamSnapshot) {
         }, streamSnapshot)
         if (isCurrent()) dispatchMcpEvent('mcp_status', res, streamSnapshot)
       })
-      .catch(() => {
+      .catch(err => {
         if (!isCurrent()) return
-        setBackendOnline(false)
+        if (isOfflineError(err)) setBackendOnline(false)
       })
   }, POLL_FALLBACK_MS)
   pollTimer = timer

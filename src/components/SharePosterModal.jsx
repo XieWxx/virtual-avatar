@@ -7,10 +7,8 @@ import {
   getEffectiveBondSchema,
   getUserBond,
 } from '../utils/userBonds'
-import { getPrivateMemories } from '../utils/privateMemories'
 import { copyPlainText } from '../utils/shortCode'
 import {
-  POSTER_THEMES,
   SENSITIVE_METRIC_KEYS,
   buildPosterCaption,
   generatePosterPng,
@@ -62,10 +60,11 @@ export default function SharePosterModal({
 }) {
   const [template, setTemplate] = React.useState('bond')
   const [theme, setTheme] = React.useState('lavender')
+  const [posterMode, setPosterMode] = React.useState('pack')
   const [hideSensitive, setHideSensitive] = React.useState(true)
   const [hideValues, setHideValues] = React.useState(false)
   const [includeShortCode, setIncludeShortCode] = React.useState(true)
-  const [showMonologue, setShowMonologue] = React.useState(true)
+  const [showMonologue, setShowMonologue] = React.useState(false)
   const [hideClient, setHideClient] = React.useState(false)
   const [metricSelection, setMetricSelection] = React.useState(null)
   const [selectedMember, setSelectedMember] = React.useState('')
@@ -78,6 +77,7 @@ export default function SharePosterModal({
   const [copied, setCopied] = React.useState(false)
   const [showFallback, setShowFallback] = React.useState(false)
   const fallbackRef = React.useRef(null)
+  const requestIdRef = React.useRef(0)
 
   const initialMember = React.useMemo(() => {
     if (activeMemberName) return activeMemberName
@@ -117,10 +117,11 @@ export default function SharePosterModal({
   React.useEffect(() => {
     if (!open) return
     setTheme('lavender')
+    setPosterMode('pack')
     setHideSensitive(true)
     setHideValues(false)
     setIncludeShortCode(true)
-    setShowMonologue(true)
+    setShowMonologue(false)
     setHideClient(false)
     setMetricSelection(null)
     setResult(null)
@@ -197,12 +198,6 @@ export default function SharePosterModal({
     [activeValues, bondChar]
   )
 
-  const memories = React.useMemo(() => {
-    if (!open || !bondChar) return []
-    return getPrivateMemories(bondChar)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, bondChar?.id])
-
   const defaultMetricKeys = React.useMemo(() => {
     const sensitiveSet = new Set(SENSITIVE_METRIC_KEYS)
     return resolvedSchema
@@ -219,11 +214,12 @@ export default function SharePosterModal({
       if (!canAchievement) return null
       return {
         template: 'achievement',
+        posterMode,
         theme,
         character: achievementChar,
         achievement: resolvedAchievement,
         options: {
-          showMonologue,
+        showMonologue: showMonologue === true,
           hideClient,
           includeShortCode,
         },
@@ -232,6 +228,7 @@ export default function SharePosterModal({
     if (!canBond) return null
     return {
       template: 'bond',
+      posterMode,
       theme,
       character: bondChar,
       bond: resolvedBond || {},
@@ -239,10 +236,9 @@ export default function SharePosterModal({
       activeValues,
       chemistry,
       activeMemberName: effectiveMember,
-      memories,
       options: {
         hideSensitive,
-        selectedMetricKeys: effectiveMetricKeys,
+        selectedMetricKeys: (hideSensitive ? effectiveMetricKeys.filter(k => !SENSITIVE_METRIC_KEYS.includes(k)) : effectiveMetricKeys),
         hideValues,
         includeShortCode,
       },
@@ -253,6 +249,7 @@ export default function SharePosterModal({
     canAchievement,
     canBond,
     theme,
+    posterMode,
     achievementChar,
     resolvedAchievement,
     showMonologue,
@@ -264,7 +261,6 @@ export default function SharePosterModal({
     activeValues,
     chemistry,
     effectiveMember,
-    memories,
     hideSensitive,
     effectiveMetricKeys,
     hideValues,
@@ -279,22 +275,22 @@ export default function SharePosterModal({
       setLoading(false)
       return undefined
     }
-    let cancelled = false
+    const requestId = ++requestIdRef.current
     setLoading(true)
     setError('')
-    renderPosterDataUrl(posterOptions)
+    renderPosterDataUrl({ ...posterOptions, allowLocalPreview: true })
       .then(res => {
-        if (cancelled) return
+        if (requestId !== requestIdRef.current) return
         setResult(res)
         setLoading(false)
       })
       .catch(err => {
-        if (cancelled) return
+        if (requestId !== requestIdRef.current) return
         setLoading(false)
         setError(err?.message || '海报绘制失败，请重试')
       })
     return () => {
-      cancelled = true
+      if (requestId === requestIdRef.current) requestIdRef.current += 1
     }
   }, [open, posterOptions, retryNonce])
 
@@ -331,9 +327,11 @@ export default function SharePosterModal({
     activeTemplate === 'achievement'
       ? achievementChar?.name || resolvedAchievement?.charName || '专属角色'
       : bondChar?.name || '专属角色'
+  const localOnly = Boolean((activeTemplate === 'achievement' ? achievementChar : bondChar)?.auditStatus === 'local_only' || !(activeTemplate === 'achievement' ? achievementChar : bondChar)?.serverId && /^(u|local|draft)[-_]/i.test(String((activeTemplate === 'achievement' ? achievementChar : bondChar)?.id || '')))
 
   const handleToggleHideSensitive = () => {
     const next = !hideSensitive
+    if (!next && !window.confirm('关闭防社死后，性欲、恨意值、控制欲等敏感维度可能出现在海报中。仍要继续吗？')) return
     setHideSensitive(next)
     if (next) {
       setMetricSelection(cur => (cur ? cur.filter(k => !SENSITIVE_METRIC_KEYS.includes(k)) : cur))
@@ -358,7 +356,7 @@ export default function SharePosterModal({
       const out = await generatePosterPng(posterOptions)
       const fileName = `管我一下-${displayName}-${
         activeTemplate === 'bond' ? '羁绊档案' : '心动定格'
-      }-${theme}.png`
+      }-${posterMode}.png`
       let href = ''
       let shouldRevoke = false
       if (out.blob && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
@@ -552,41 +550,14 @@ export default function SharePosterModal({
               </div>
             )}
 
-            {/* 主题色板 */}
+            {/* 三种视觉模式 */}
             <div>
-              <div className="text-[11px] font-bold text-obsidian/45 tracking-wider mb-2">主题色板</div>
-              <div className="grid grid-cols-3 gap-2">
-                {Object.values(POSTER_THEMES).map(t => {
-                  const active = theme === t.id
-                  return (
-                    <button
-                      key={t.id}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => setTheme(t.id)}
-                      className={`rounded-2xl p-2 border text-left transition ${
-                        active ? 'border-plum bg-lavender/60' : 'border-black/[0.06] bg-surface hover:border-plum/25'
-                      }`}
-                    >
-                      <span
-                        className="block h-7 w-full rounded-xl border border-black/[0.06]"
-                        style={{
-                          background:
-                            t.id === 'lavender'
-                              ? 'linear-gradient(135deg,#f6f4fc,#e9e3fb)'
-                              : t.id === 'midnight'
-                              ? 'linear-gradient(135deg,#120e24,#211742 70%,#e6be6a)'
-                              : 'linear-gradient(135deg,#080909,#14131a 68%,#9b8cff)',
-                        }}
-                      />
-                      <span className={`block text-[11px] font-bold mt-1.5 ${active ? 'text-plum' : 'text-obsidian/70'}`}>
-                        {t.label}
-                      </span>
-                    </button>
-                  )
-                })}
+              <div className="text-[11px] font-bold text-obsidian/45 tracking-wider mb-2">视觉模式</div>
+              <div className="flex gap-3">
+                {[['pack', '拆包卡片'], ['receipt', '票据'], ['cinema', '电影海报']].map(([mode, label]) => <button key={mode} type="button" onClick={() => setPosterMode(mode)} aria-pressed={posterMode === mode} className={`w-24 h-32 rounded-xl p-1.5 border-2 text-left ${posterMode === mode ? 'border-[#6a4bd0]' : 'border-black/[0.08]'}`}><span className={`relative block h-24 rounded-lg overflow-hidden ${mode === 'receipt' ? 'bg-[#fffaf0]' : mode === 'cinema' ? 'bg-[#151522]' : 'bg-[#191725]'}`}><span className={`absolute inset-1.5 rounded border ${mode === 'pack' ? 'border-[#c5baff]' : mode === 'receipt' ? 'border-dashed border-[#928b80]' : 'border-white/20'}`} /><span className={`absolute ${mode === 'receipt' ? 'right-2 top-2 w-4 h-4 rounded bg-[#d7cfc2]' : 'left-1/2 top-3 -translate-x-1/2 w-12 h-10 rounded-full bg-gradient-to-br from-[#d8c9f7] to-[#8c76bd]'}`} /><span className={`absolute ${mode === 'receipt' ? 'left-2 top-3 w-12 h-2 bg-[#25221f]' : 'left-2 right-2 bottom-4 h-2 rounded bg-white/80'}`} /><span className={`absolute ${mode === 'receipt' ? 'right-2 bottom-2 w-6 h-6 bg-white border border-[#25221f]' : 'right-2 bottom-2 w-6 h-6 bg-white'}`} /></span><span className="block text-[10px] font-bold mt-1 text-center">{label}</span></button>)}
               </div>
             </div>
+
 
             {/* 群像成员切换（模板 A） */}
             {activeTemplate === 'bond' && isGroup && (
@@ -696,7 +667,7 @@ export default function SharePosterModal({
                   <ToggleRow
                     icon="smail"
                     checked={showMonologue}
-                    onChange={() => setShowMonologue(v => !v)}
+                    onChange={() => { if (!showMonologue && !window.confirm('开启后，角色私密独白会出现在海报中。仍要继续吗？')) return; setShowMonologue(v => !v) }}
                     title="展示内心独白"
                     desc="在海报便签区保留角色私密独白"
                   />
@@ -721,9 +692,10 @@ export default function SharePosterModal({
 
             {/* 导出操作 */}
             <div className="space-y-2 pt-1">
+              {localOnly && <div role="status" className="rounded-xl bg-[#fff7e8] text-[#7c571c] border border-[#efd39c] p-3 text-xs leading-relaxed">发布至广场后即可生成可扫码直达的分享海报。</div>}
               <button
                 type="button"
-                disabled={!posterOptions || downloading || loading}
+                disabled={!posterOptions || localOnly || downloading || loading || Boolean(error)}
                 onClick={handleDownload}
                 className="w-full py-3 rounded-2xl bg-obsidian text-white text-sm font-bold inline-flex items-center justify-center gap-2 hover:opacity-92 disabled:opacity-40 disabled:cursor-not-allowed transition"
               >

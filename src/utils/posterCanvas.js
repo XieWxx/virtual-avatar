@@ -2,6 +2,7 @@
 // 逻辑画布 750 × 1000 px（3:4），默认 dpr = 2 导出 1500 × 2000 PNG；toBlob / 内存异常自动降级 dpr = 1。
 import { resolveCharacterArt } from './characterArt'
 import { getShortCode, getShortCommand } from './shortCode'
+import QRCode from 'qrcode'
 
 export const POSTER_LOGICAL_WIDTH = 750
 export const POSTER_LOGICAL_HEIGHT = 1000
@@ -78,8 +79,8 @@ export const RARITY_STYLES = {
   COMMON: { label: '日常心动', color: '#9aa0b4', color2: '#c9cedd', stars: 1 },
 }
 
-const FONT_SANS = '"DM Sans", -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif'
-const FONT_DISPLAY = 'Epilogue, "PingFang SC", "Microsoft YaHei", sans-serif'
+const FONT_SANS = 'system-ui, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif'
+const FONT_DISPLAY = 'system-ui, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif'
 const FONT_MONO = '"SFMono-Regular", Menlo, Consolas, monospace'
 const FONT_SERIF = 'Georgia, "Songti SC", "SimSun", serif'
 
@@ -477,6 +478,358 @@ function loadImageSafely(src, { skipCover = false, timeout = 3000 } = {}) {
   })
 }
 
+function publicPosterId(character) {
+  if (!character || character.auditStatus === 'local_only') return ''
+  if (character.serverId) return String(character.serverId)
+  if (character.id && !/^(u|local|draft)[-_]/i.test(String(character.id))) return String(character.id)
+  return ''
+}
+
+function publicPosterOrigin() {
+  try {
+    const configured = typeof import.meta !== 'undefined' && import.meta.env?.VITE_PUBLIC_APP_URL
+    return String(configured || window.location.origin).replace(/\/+$/, '')
+  } catch { return typeof window !== 'undefined' ? window.location.origin : '' }
+}
+
+async function createPosterQr(character, { allowLocalPreview = false } = {}) {
+  const id = publicPosterId(character)
+  if (!id) {
+    if (allowLocalPreview) return null
+    const err = new Error('发布至广场后即可生成可扫码直达的分享海报')
+    err.code = 'LOCAL_ONLY_PERSONA'
+    throw err
+  }
+  const targetUrl = `${publicPosterOrigin()}/app/char/${encodeURIComponent(id)}`
+  const qr = QRCode.create(targetUrl, { errorCorrectionLevel: 'M' })
+  const modules = qr?.modules?.size
+  const data = qr?.modules?.data
+  if (!modules || !data || data.length < modules * modules) {
+    const err = new Error('二维码生成失败，请重试')
+    err.code = 'QR_FAILED'
+    throw err
+  }
+  return { size: modules, data, targetUrl }
+}
+
+function drawPosterQr(ctx, qr, x, y, size = 184) {
+  ctx.fillStyle = '#ffffff'
+  ctx.fillRect(x, y, size, size)
+  if (!qr?.size || !qr?.data) {
+    ctx.save()
+    ctx.strokeStyle = 'rgba(106,75,208,0.35)'
+    ctx.lineWidth = 2
+    ctx.setLineDash([6, 4])
+    ctx.strokeRect(x + 10, y + 10, size - 20, size - 20)
+    ctx.setLineDash([])
+    setFont(ctx, 18, '700')
+    ctx.fillStyle = '#5f5672'
+    ctx.textAlign = 'center'
+    ctx.fillText('发布至广场后', x + size / 2, y + size / 2 - 6)
+    ctx.fillText('生成直达二维码', x + size / 2, y + size / 2 + 22)
+    ctx.restore()
+    ctx.textAlign = 'left'
+    return
+  }
+  const cell = Math.max(2, Math.min(4, Math.floor(size / (qr.size + 8))))
+  const total = cell * (qr.size + 8)
+  const ox = x + Math.floor((size - total) / 2) + cell * 4
+  const oy = y + Math.floor((size - total) / 2) + cell * 4
+  ctx.fillStyle = '#080909'
+  for (let row = 0; row < qr.size; row += 1) {
+    for (let col = 0; col < qr.size; col += 1) {
+      if (qr.data[row * qr.size + col]) ctx.fillRect(ox + col * cell, oy + row * cell, cell, cell)
+    }
+  }
+}
+
+function posterMetrics(schema, values, opt) {
+  const sensitive = new Set(SENSITIVE_METRIC_KEYS)
+  const chosen = Array.isArray(opt.selectedMetricKeys) ? new Set(opt.selectedMetricKeys) : null
+  return (Array.isArray(schema) ? schema : []).filter(m => (!chosen || chosen.has(m.key)) && !(opt.hideSensitive !== false && sensitive.has(m.key))).slice(0, 6).map(m => ({ ...m, value: clampVal(values?.[m.key] ?? m.initialValue ?? 50) }))
+}
+
+function drawReceiptSheet(ctx, x, y, w, h, toothW = 12, toothH = 6) {
+  ctx.save()
+  ctx.shadowColor = 'rgba(37,34,31,0.14)'
+  ctx.shadowBlur = 24
+  ctx.shadowOffsetY = 8
+  ctx.beginPath()
+  ctx.moveTo(x, y + toothH)
+  for (let px = x; px < x + w; px += toothW) {
+    const mid = Math.min(px + toothW / 2, x + w)
+    const end = Math.min(px + toothW, x + w)
+    ctx.lineTo(mid, y)
+    ctx.lineTo(end, y + toothH)
+  }
+  ctx.lineTo(x + w, y + h - toothH)
+  for (let px = x + w; px > x; px -= toothW) {
+    const mid = Math.max(px - toothW / 2, x)
+    const end = Math.max(px - toothW, x)
+    ctx.lineTo(mid, y + h)
+    ctx.lineTo(end, y + h - toothH)
+  }
+  ctx.closePath()
+  ctx.fillStyle = '#fffaf0'
+  ctx.fill()
+  ctx.restore()
+}
+
+function drawModePoster(ctx, data) {
+  const { posterMode = 'pack', character = {}, bond = {}, schema = [], activeValues = {}, achievement = {}, options: opt = {}, coverImage, fitMode, qr } = data
+  const isAchievement = data.mode === 'achievement'
+  const name = character.name || achievement.charName || '专属角色'
+  const metrics = posterMetrics(schema, activeValues, opt)
+  const rarityKey = String(isAchievement ? achievement.rarity : character.rarity || '').toUpperCase()
+  const rarity = RARITY_STYLES[rarityKey] || RARITY_STYLES.COMMON
+  const title = achievement.title || '关系正在书写'
+  const publicQuote = String(isAchievement ? achievement.quote : character.publicQuote || character.quote || '').trim()
+  const monologue = String(achievement.monologue || '').replace(/^内心独白[:：]\s*/, '').trim()
+  const showMono = opt.showMonologue === true && Boolean(monologue)
+  const quote = showMono ? monologue : publicQuote
+  const relation = bond.relationStage || bond.stage || '关系正在书写'
+  const date = achievement.unlockedAt || '—'
+  const condition = achievement.condition || '在真实对话中触发对应剧情，定格这一瞬。'
+  const rarityLabel = isAchievement
+    ? (rarityKey && rarityKey !== 'COMMON' ? rarityKey : rarity.label || '成就典藏')
+    : (character.rarity || '角色典藏')
+
+  if (posterMode === 'receipt') {
+    ctx.fillStyle = '#ded8ce'
+    ctx.fillRect(0, 0, 750, 1000)
+    drawReceiptSheet(ctx, 65, 32, 620, 936, 12, 6)
+    setFont(ctx, 32, '900', FONT_MONO)
+    ctx.fillStyle = '#25221f'
+    ctx.textAlign = 'center'
+    ctx.fillText('GUAN WO YI XIA · SHARE', 375, 104)
+    setFont(ctx, 18, '500', FONT_MONO)
+    ctx.fillStyle = '#625b53'
+    ctx.fillText(`CHARACTER TICKET · ${new Date().toISOString().slice(0, 10)}`, 375, 150)
+
+    drawArtwork(ctx, { x: 565, y: 194, w: 88, h: 88, shape: 'rounded', radius: 14, image: coverImage, character, fit: fitMode })
+    setFont(ctx, 30, '900')
+    ctx.fillStyle = '#25221f'
+    ctx.textAlign = 'left'
+    ctx.fillText(truncateText(ctx, name, 448), 97, 224)
+    setFont(ctx, 18, '500')
+    ctx.fillStyle = '#625b53'
+    ctx.fillText(isAchievement ? '成就档案' : relation, 97, 258)
+
+    ctx.setLineDash([6, 6])
+    ctx.beginPath()
+    ctx.moveTo(97, 306)
+    ctx.lineTo(653, 306)
+    ctx.strokeStyle = '#928b80'
+    ctx.lineWidth = 1
+    ctx.stroke()
+    ctx.setLineDash([])
+
+    setFont(ctx, 20, '800')
+    ctx.fillStyle = '#25221f'
+    ctx.fillText(isAchievement ? 'ACHIEVEMENT' : 'BOND DETAILS', 97, 346)
+    if (isAchievement) {
+      setFont(ctx, 24, '800')
+      ctx.fillStyle = '#25221f'
+      drawWrappedText(ctx, title, 97, 386, 556, 30, { maxLines: 2 })
+      setFont(ctx, 18, '600')
+      ctx.fillStyle = '#625b53'
+      ctx.fillText(`${rarityLabel} · 解锁于 ${date}`, 97, 452)
+      drawWrappedText(ctx, condition, 97, 486, 556, 26, { maxLines: 3 })
+      if (!opt.hideClient && achievement.client) {
+        setFont(ctx, 16, '600', FONT_MONO)
+        ctx.fillStyle = '#795b76'
+        ctx.fillText(`CLIENT · ${truncateText(ctx, String(achievement.client), 460)}`, 97, 578)
+      }
+    } else if (metrics.length) {
+      setFont(ctx, 18, '600')
+      metrics.forEach((m, i) => {
+        const y = 386 + i * 42
+        ctx.fillStyle = '#25221f'
+        ctx.fillText(truncateText(ctx, m.label || m.key, 160), 97, y)
+        ctx.fillStyle = '#bdb3a7'
+        ctx.fillRect(270, y - 12, 220, 10)
+        ctx.fillStyle = '#6a4bd0'
+        ctx.fillRect(270, y - 12, (220 * m.value) / 100, 10)
+        ctx.fillStyle = '#25221f'
+        ctx.textAlign = 'right'
+        ctx.fillText(opt.hideValues ? (m.qualitative || '—') : `${m.value}/100`, 653, y)
+        ctx.textAlign = 'left'
+      })
+    } else {
+      setFont(ctx, 21, '600')
+      ctx.fillStyle = '#625b53'
+      ctx.fillText('关系正在书写', 97, 410)
+    }
+
+    ctx.setLineDash([6, 6])
+    ctx.beginPath()
+    ctx.moveTo(97, 610)
+    ctx.lineTo(653, 610)
+    ctx.strokeStyle = '#928b80'
+    ctx.lineWidth = 1
+    ctx.stroke()
+    ctx.setLineDash([])
+
+    if (showMono) {
+      setFont(ctx, 16, '800')
+      ctx.fillStyle = '#795b76'
+      ctx.fillText('内心独白', 97, 652)
+    }
+    setFont(ctx, 20, '600')
+    ctx.fillStyle = '#25221f'
+    drawWrappedText(ctx, quote || '故事仍在继续', 97, showMono ? 682 : 654, 556, 30, { maxLines: 3 })
+
+    ctx.fillStyle = '#25221f'
+    for (let i = 0; i < 36; i += 1) {
+      const barW = i % 5 === 0 ? 4 : i % 3 === 0 ? 3 : 2
+      ctx.fillRect(97 + i * 7, 788, barW, 54)
+    }
+    setFont(ctx, 18, '600')
+    ctx.fillStyle = '#625b53'
+    ctx.fillText('管我一下 · 专属档案凭据', 97, 882)
+    drawPosterQr(ctx, qr, 469, 756)
+    setFont(ctx, 16, '700', FONT_MONO)
+    ctx.textAlign = 'center'
+    ctx.fillStyle = '#25221f'
+    ctx.fillText('扫码直达 TA', 561, 958)
+    ctx.textAlign = 'left'
+    return
+  }
+
+  if (posterMode === 'cinema') {
+    const g = ctx.createLinearGradient(0, 0, 0, 1000)
+    g.addColorStop(0, '#242035')
+    g.addColorStop(0.48, '#151522')
+    g.addColorStop(1, '#0c0d15')
+    ctx.fillStyle = g
+    ctx.fillRect(0, 0, 750, 1000)
+    drawArtwork(ctx, { x: 0, y: 0, w: 750, h: 760, image: coverImage, character, fit: 'cover' })
+    drawArtwork(ctx, { x: 100, y: 80, w: 550, h: 620, image: coverImage, character, fit: 'contain' })
+    const edge = ctx.createRadialGradient(375, 420, 180, 375, 420, 560)
+    edge.addColorStop(0, 'rgba(0,0,0,0)')
+    edge.addColorStop(1, 'rgba(0,0,0,0.55)')
+    ctx.fillStyle = edge
+    ctx.fillRect(0, 0, 750, 760)
+    const shade = ctx.createLinearGradient(0, 440, 0, 1000)
+    shade.addColorStop(0, 'rgba(12,13,21,0)')
+    shade.addColorStop(0.48, 'rgba(12,13,21,0.82)')
+    shade.addColorStop(1, '#0c0d15')
+    ctx.fillStyle = shade
+    ctx.fillRect(0, 440, 750, 560)
+
+    setFont(ctx, 18, '700', FONT_MONO)
+    ctx.fillStyle = '#e2bf83'
+    ctx.fillText('AN ORIGINAL RELATIONSHIP STORY', 48, 70)
+    setFont(ctx, 56, '900')
+    ctx.fillStyle = '#fff8e9'
+    drawWrappedText(ctx, isAchievement ? title : name, 48, 634, 654, 62, { maxLines: 2 })
+    setFont(ctx, 22, '500')
+    ctx.fillStyle = '#c7c3ca'
+    drawWrappedText(ctx, quote || '故事仍在继续', 48, 744, 442, 30, { maxLines: 2 })
+
+    setFont(ctx, 20, '700')
+    ctx.fillStyle = '#fff8e9'
+    if (isAchievement) {
+      drawWrappedText(ctx, `特别篇 · ${title}`, 48, 830, 442, 26, { maxLines: 2 })
+    } else {
+      ctx.fillText(`主演：${truncateText(ctx, name, 170)} · 你 · ${relation}`, 48, 830)
+    }
+    setFont(ctx, 18, '500')
+    ctx.fillStyle = '#c7c3ca'
+    if (isAchievement) {
+      ctx.fillText(`${rarityLabel} · 解锁于 ${date}`, 48, 886)
+      drawWrappedText(ctx, condition, 48, 914, 442, 24, { maxLines: 2 })
+    } else if (metrics.length) {
+      metrics.slice(0, 6).forEach((m, i) => {
+        ctx.fillText(
+          `${truncateText(ctx, m.label || m.key, 140)} ${opt.hideValues ? '·' : m.value}`,
+          48 + (i % 2) * 212,
+          872 + Math.floor(i / 2) * 26
+        )
+      })
+    } else {
+      ctx.fillText('关系正在书写', 48, 872)
+    }
+    drawPosterQr(ctx, qr, 518, 792)
+    setFont(ctx, 16, '700')
+    ctx.fillStyle = '#e2bf83'
+    ctx.fillText('扫码直达 TA →', 340, 974)
+    return
+  }
+
+  const bg = ctx.createLinearGradient(0, 0, 750, 1000)
+  bg.addColorStop(0, '#100e19')
+  bg.addColorStop(1, '#242035')
+  ctx.fillStyle = bg
+  ctx.fillRect(0, 0, 750, 1000)
+  ctx.save()
+  ctx.shadowColor = 'rgba(190,160,255,0.18)'
+  ctx.shadowBlur = 40
+  const border = ctx.createLinearGradient(75, 50, 675, 890)
+  border.addColorStop(0, '#c5baff')
+  border.addColorStop(0.33, '#b9f1f5')
+  border.addColorStop(0.66, '#faf4da')
+  border.addColorStop(1, '#b99ce8')
+  fillRoundRect(ctx, 75, 50, 600, 840, 24, '#191725', border, 8)
+  ctx.restore()
+  roundRectPath(ctx, 83, 58, 584, 824, 18)
+  ctx.strokeStyle = 'rgba(255,255,255,0.55)'
+  ctx.lineWidth = 1
+  ctx.stroke()
+
+  setFont(ctx, 18, '800')
+  ctx.fillStyle = '#fff'
+  ctx.fillText(rarityLabel, 103, 102)
+  drawArtwork(ctx, { x: 103, y: 126, w: 544, h: 426, image: coverImage, character, fit: fitMode })
+  fillRoundRect(ctx, 103, 564, 544, 76, 12, 'rgba(8,9,18,0.72)')
+  setFont(ctx, 34, '900')
+  ctx.fillStyle = '#fff'
+  ctx.fillText(truncateText(ctx, name, 500), 125, 608)
+  setFont(ctx, 18, '600')
+  ctx.fillStyle = '#ddd6f8'
+  ctx.fillText(isAchievement ? truncateText(ctx, title, 500) : relation, 125, 632)
+
+  if (isAchievement) {
+    setFont(ctx, 24, '800')
+    ctx.fillStyle = '#fff'
+    drawWrappedText(ctx, title, 103, 682, 344, 30, { maxLines: 2 })
+    setFont(ctx, 18, '600')
+    ctx.fillStyle = '#ddd6f8'
+    ctx.fillText(`${rarityLabel} · 解锁于 ${date}`, 103, 744)
+    drawWrappedText(ctx, showMono ? monologue : condition, 103, 778, 344, 26, { maxLines: 2 })
+  } else if (metrics.length) {
+    setFont(ctx, 18, '700')
+    ctx.fillStyle = '#fff'
+    metrics.forEach((m, i) => {
+      const x = 103 + (i % 2) * 172
+      const y = 682 + Math.floor(i / 2) * 50
+      ctx.fillText(truncateText(ctx, m.label || m.key, 118), x, y)
+      ctx.textAlign = 'right'
+      ctx.fillText(opt.hideValues ? '—' : String(m.value), x + 156, y)
+      ctx.textAlign = 'left'
+      ctx.fillStyle = '#514b67'
+      ctx.fillRect(x, y + 10, 156, 5)
+      ctx.fillStyle = '#b99ce8'
+      ctx.fillRect(x, y + 10, (156 * m.value) / 100, 5)
+      ctx.fillStyle = '#fff'
+    })
+  } else {
+    setFont(ctx, 18, '600')
+    ctx.fillStyle = '#ddd6f8'
+    ctx.fillText('关系正在书写', 103, 700)
+  }
+
+  drawPosterQr(ctx, qr, 463, 658)
+  setFont(ctx, 18, '600')
+  ctx.fillStyle = '#fff'
+  ctx.textAlign = 'center'
+  ctx.fillText('扫码直达 TA', 555, 868)
+  ctx.textAlign = 'left'
+  setFont(ctx, 18, '600')
+  ctx.fillStyle = '#c5bed6'
+  ctx.fillText('管我一下 · 分享档案', 103, 950)
+}
+
 /* ---------------- 模板 A：User × Persona 专属羁绊关系海报 ---------------- */
 
 function drawBondPoster(ctx, data) {
@@ -729,11 +1082,8 @@ function drawBondPoster(ctx, data) {
   let snippetText = ''
   if (latestLog?.note) {
     snippetText = `${latestLog.memberName ? `[${latestLog.memberName}] ` : ''}${latestLog.note}`
-  } else if (Array.isArray(memories) && memories[0]?.content) {
-    snippetLabel = '私人记忆本摘录'
-    snippetText = memories[0].content
   } else {
-    snippetText = '外部 MCP 尚未留下演化记录 · 这段关系仍保持作者设定的初始档案。'
+    snippetText = '故事仍在继续。'
   }
   fillRoundRect(ctx, 48, 806, 654, 82, 20, theme.card, theme.cardBorder, 1)
   fillRoundRect(ctx, 62, 824, 4, 46, 2, theme.accent)
@@ -779,7 +1129,7 @@ function drawBondPoster(ctx, data) {
 function drawAchievementPoster(ctx, data) {
   const { theme, character = {}, achievement = {}, options: opt = {}, coverImage = null, fitMode = 'contain', shortCode = '', shortCommand = '' } = data
   const hideClient = Boolean(opt.hideClient)
-  const showMonologue = opt.showMonologue !== false
+  const showMonologue = opt.showMonologue === true
   const includeShortCode = opt.includeShortCode !== false
   const rarityKey = String(achievement?.rarity || 'COMMON').toUpperCase()
   const rarity = RARITY_STYLES[rarityKey] || RARITY_STYLES.COMMON
@@ -1026,6 +1376,7 @@ export async function buildPosterCanvas(options = {}) {
   const {
     template = 'bond',
     theme: themeId = 'lavender',
+    posterMode = 'pack',
     character = {},
     bond = {},
     schema = [],
@@ -1053,6 +1404,7 @@ export async function buildPosterCanvas(options = {}) {
   const artSrc = resolveCharacterArt(targetChar)
   const coverImage = await loadImageSafely(artSrc, { skipCover, timeout: 3000 })
   const fitMode = targetChar?.isCustomCover || /^(data:|blob:)/i.test(artSrc) ? 'cover' : 'contain'
+  const qr = await createPosterQr(targetChar, { allowLocalPreview: Boolean(options.allowLocalPreview) })
 
   const shortCode = options.shortCode ?? (targetChar?.id ? getShortCode(targetChar) : '')
   const shortCommand = options.shortCommand ?? (targetChar?.id ? getShortCommand(targetChar) : '')
@@ -1060,14 +1412,25 @@ export async function buildPosterCanvas(options = {}) {
   const common = {
     theme,
     character: targetChar,
+    bond,
+    schema,
+    activeValues,
+    chemistry,
+    activeMemberName,
+    achievement: achievement || {},
     options: opt,
     coverImage,
     fitMode,
     shortCode,
     shortCommand,
+    posterMode: ['pack', 'receipt', 'cinema'].includes(posterMode) ? posterMode : 'pack',
+    mode: template,
+    qr,
   }
 
-  if (template === 'achievement') {
+  if (posterMode !== 'legacy') {
+    drawModePoster(ctx, common)
+  } else if (template === 'achievement') {
     drawAchievementPoster(ctx, { ...common, achievement: achievement || {} })
   } else {
     drawBondPoster(ctx, {
@@ -1110,11 +1473,16 @@ export async function renderPosterDataUrl(options = {}) {
   let skipCover = Boolean(options.skipCover)
   let lastError = null
 
+  if (typeof document !== 'undefined' && document.fonts?.ready) {
+    await Promise.race([document.fonts.ready, new Promise(resolve => setTimeout(resolve, 800))])
+  }
+
   for (let attempt = 0; attempt < 6; attempt += 1) {
     let canvas
     try {
       canvas = await buildPosterCanvas({ ...options, dpr, skipCover })
     } catch (err) {
+      if (err?.code === 'LOCAL_ONLY_PERSONA' || err?.code === 'QR_FAILED') throw err
       lastError = err
       if (dpr > 1) {
         dpr = 1
@@ -1159,11 +1527,16 @@ export async function generatePosterPng(options = {}) {
   let skipCover = Boolean(options.skipCover)
   let lastError = null
 
+  if (typeof document !== 'undefined' && document.fonts?.ready) {
+    await Promise.race([document.fonts.ready, new Promise(resolve => setTimeout(resolve, 800))])
+  }
+
   for (let attempt = 0; attempt < 6; attempt += 1) {
     let canvas
     try {
-      canvas = await buildPosterCanvas({ ...options, dpr, skipCover })
+      canvas = await buildPosterCanvas({ ...options, dpr, skipCover, allowLocalPreview: false })
     } catch (err) {
+      if (err?.code === 'LOCAL_ONLY_PERSONA' || err?.code === 'QR_FAILED') throw err
       lastError = err
       if (dpr > 1) {
         dpr = 1
@@ -1232,7 +1605,7 @@ export function buildPosterCaption(options = {}) {
   } = options
   const includeShortCode = opt.includeShortCode !== false
   const hideClient = Boolean(opt.hideClient)
-  const showMonologue = opt.showMonologue !== false
+  const showMonologue = opt.showMonologue === true
   const shortCode = options.shortCode ?? (character?.id ? getShortCode(character) : '')
 
   if (template === 'achievement' && achievement) {

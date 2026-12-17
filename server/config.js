@@ -46,6 +46,7 @@ export function loadConfig(overrides = {}) {
     smtpUser: env.SMTP_USER || '',
     smtpPass: env.SMTP_PASS || '',
     smtpFrom: env.SMTP_FROM || 'no-reply@guanwo.app',
+    turnstileSecretKey: env.TURNSTILE_SECRET_KEY || '',
 
     nodeEnv: env.NODE_ENV || 'development',
     publicBaseUrl: env.PUBLIC_BASE_URL || '',

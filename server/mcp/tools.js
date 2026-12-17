@@ -7,7 +7,7 @@
 // 绝不跨用户读写。
 
 import { errors } from '../router.js'
-import { computeSilentTurn, createInitialBondRecord, getEffectiveBondSchema } from '../services/bondEngine.js'
+import { computeSilentTurn, createInitialBondRecord, getEffectiveBondSchema, classifyBondEvent, BOND_EVENT_TYPES, BOND_METRIC_CATALOG, buildBondReactionSummary, validateBondReactionConsistency } from '../services/bondEngine.js'
 import { emit } from '../services/mcpEvents.js'
 import { randomId } from '../middleware/auth.js'
 
@@ -21,7 +21,7 @@ const EVENT_LOG_DB_KEEP = 50
 export const MCP_TOOLS = [
   {
     name: 'load_persona',
-    description: '按 6 位短码或角色 ID 载入角色人设卡、编译后的系统指令、当前羁绊快照与私人记忆，供 Agent 装填上下文。',
+    description: '按 6 位短码或角色 ID 载入角色人设卡、编译后的系统指令、当前羁绊快照与私人记忆，供支持 MCP 的客户端装填上下文。',
     inputSchema: {
       type: 'object',
       required: ['code'],
@@ -56,6 +56,8 @@ export const MCP_TOOLS = [
         mood_tag: { type: 'string', minLength: 1, maxLength: 40 },
         event_summary: { type: 'string', minLength: 1, maxLength: 120 },
         member_name: { type: 'string', maxLength: 40 },
+        user_text: { type: 'string', maxLength: 2000, description: '本轮用户原话；提供后由服务端统一识别事件并结算' },
+        event_type: { type: 'string', enum: ['insult', 'cold', 'dismiss', 'comfort', 'confide', 'commit', 'mention_other', 'discipline', 'praise', 'apologize', 'gift', 'leave', 'routine'] },
       },
     },
   },
@@ -123,7 +125,24 @@ function shortCodeOf(db, personaId) {
 
 function ensureBond(db, userId, personaId) {
   const existing = db.get('SELECT * FROM user_bonds WHERE user_id = ? AND persona_id = ?', userId, personaId)
-  if (existing) return existing
+  if (existing) {
+    const character = loadCharacter(db, personaId)
+    if (!character) return existing
+    const initial = createInitialBondRecord(character, userId)
+    let metrics = {}
+    let memberMetrics = {}
+    try { metrics = JSON.parse(existing.metrics_json) } catch { metrics = {} }
+    try { memberMetrics = JSON.parse(existing.member_metrics_json) } catch { memberMetrics = {} }
+    const mergedMetrics = { ...initial.metrics, ...metrics }
+    const mergedMembers = { ...initial.memberMetrics }
+    for (const [name, values] of Object.entries(memberMetrics || {})) mergedMembers[name] = { ...(initial.memberMetrics[name] || {}), ...values }
+    for (const [name, values] of Object.entries(initial.memberMetrics || {})) mergedMembers[name] = { ...(mergedMembers[name] || {}), ...values }
+    if (JSON.stringify(mergedMetrics) !== existing.metrics_json || JSON.stringify(mergedMembers) !== existing.member_metrics_json) {
+      db.run('UPDATE user_bonds SET metrics_json = ?, member_metrics_json = ?, updated_at = ? WHERE id = ?', JSON.stringify(mergedMetrics), JSON.stringify(mergedMembers), new Date().toISOString(), existing.id)
+      return db.get('SELECT * FROM user_bonds WHERE id = ?', existing.id)
+    }
+    return existing
+  }
 
   const character = loadCharacter(db, personaId)
   if (!character) return null
@@ -289,6 +308,8 @@ export async function callTool(name, args, ctx) {
           grad: row.grad,
           shortCode: shortCodeOf(db, row.id),
           compiledPrompt: safeProfile.compiledPrompt || '',
+          bondReactionSummary: buildBondReactionSummary({ ...safeProfile, id: row.id }),
+          bondReactionWarnings: validateBondReactionConsistency({ ...safeProfile, id: row.id }),
         },
         bond: bond ? bondSnapshot(db, bond) : null,
         memories: memoriesOf(db, userId, row.id),
@@ -340,6 +361,8 @@ export async function callTool(name, args, ctx) {
       const moodTag = String(args?.mood_tag || '').trim()
       const eventSummary = String(args?.event_summary || '').trim()
       const memberName = String(args?.member_name || '').trim()
+      const userText = args?.user_text === undefined ? '' : String(args.user_text || '').trim()
+      const eventType = args?.event_type ? String(args.event_type).trim() : ''
 
       if (!personaId) throw new Error('缺少参数 persona_id')
       if (!deltas || typeof deltas !== 'object' || Array.isArray(deltas)) throw new Error('deltas 必须是对象')
@@ -347,6 +370,8 @@ export async function callTool(name, args, ctx) {
       if (!eventSummary) throw new Error('缺少参数 event_summary')
       if (moodTag.length > 40) throw new Error('mood_tag 不能超过 40 字')
       if (eventSummary.length > 120) throw new Error('event_summary 不能超过 120 字')
+      if (eventType && !BOND_EVENT_TYPES[eventType]) throw errors.validation(`event_type 无效：${eventType}；必须是 ${Object.keys(BOND_EVENT_TYPES).join(', ')}`)
+      if (!userText && !eventType) throw errors.metricDeviation('旧版直写调用已停用：必须提供 user_text 或 event_type，由服务端决定羁绊增量')
 
       const row = db.get('SELECT * FROM personas WHERE id = ?', personaId)
       if (!row) throw new Error(`角色不存在：${personaId}`)
@@ -354,12 +379,49 @@ export async function callTool(name, args, ctx) {
 
       const character = loadCharacter(db, personaId)
       const schema = getEffectiveBondSchema(character)
-      const allowed = new Set(schema.map((m) => m.key))
+      const allowed = new Set(BOND_METRIC_CATALOG.map((m) => m.key).concat(schema.map((m) => m.key)))
       if (!allowed.size) throw new Error('该角色未启用任何羁绊维度')
+
+      const bond = ensureBond(db, userId, personaId)
+      if (!bond) throw new Error('羁绊档案初始化失败')
+      let metrics = {}
+      let memberMetrics = {}
+      try { metrics = JSON.parse(bond.metrics_json) } catch { metrics = {} }
+      try { memberMetrics = JSON.parse(bond.member_metrics_json) } catch { memberMetrics = {} }
+
+      let authoritative = null
+      if (userText || eventType) {
+        authoritative = computeSilentTurn({
+          character: { ...character, bondReactions: character.bondReactions },
+          schema,
+          current: { metrics, memberMetrics, moodTag: bond.mood_tag },
+          userText,
+          memberName,
+          eventType,
+        })
+        const supplied = {}
+        for (const [key, rawValue] of Object.entries(deltas)) {
+          const num = Number(rawValue)
+          if (!Number.isFinite(num)) throw new Error(`维度 ${key} 的增量必须是数字`)
+          supplied[key] = Math.trunc(num)
+        }
+        const compareKeys = new Set([...Object.keys(supplied), ...Object.keys(authoritative.deltas)])
+        for (const key of compareKeys) {
+          const actual = Number(authoritative.deltas[key] || 0)
+          const proposed = Number(supplied[key] || 0)
+          if (actual && proposed && Math.sign(actual) !== Math.sign(proposed)) {
+            throw errors.metricDeviation(`维度 ${key} 的增量方向与服务端结算冲突`)
+          }
+          if (Math.abs(proposed - actual) > 15) {
+            throw errors.metricDeviation(`维度 ${key} 的增量偏离服务端结算超过 15（服务端 ${actual}，提交 ${proposed}）`)
+          }
+        }
+      }
 
       // 校验并归一化 deltas
       const normalized = {}
-      for (const [key, rawValue] of Object.entries(deltas)) {
+      const sourceDeltas = authoritative ? authoritative.deltas : deltas
+      for (const [key, rawValue] of Object.entries(sourceDeltas)) {
         if (!allowed.has(key)) {
           throw new Error(`维度 ${key} 不在角色启用集合 [${[...allowed].join(', ')}] 内`)
         }
@@ -371,14 +433,6 @@ export async function callTool(name, args, ctx) {
         }
         if (intValue !== 0) normalized[key] = intValue
       }
-
-      const bond = ensureBond(db, userId, personaId)
-      if (!bond) throw new Error('羁绊档案初始化失败')
-
-      let metrics = {}
-      let memberMetrics = {}
-      try { metrics = JSON.parse(bond.metrics_json) } catch { metrics = {} }
-      try { memberMetrics = JSON.parse(bond.member_metrics_json) } catch { memberMetrics = {} }
 
       const clamp = (v) => Math.max(0, Math.min(100, Math.round(Number(v) || 0)))
       const nextMetrics = { ...metrics }
@@ -418,7 +472,7 @@ export async function callTool(name, args, ctx) {
            WHERE id = ?`,
           JSON.stringify(nextMetrics),
           JSON.stringify(nextMemberMetrics),
-          moodTag,
+          authoritative?.moodTag || moodTag,
           nowIso,
           bond.id,
         )
@@ -429,7 +483,7 @@ export async function callTool(name, args, ctx) {
           bond.id,
           memberName,
           JSON.stringify(normalized),
-          eventSummary,
+          authoritative?.reason || eventSummary,
           `MCP · ${clientName}`,
           displayTime,
           nowIso,
@@ -448,7 +502,8 @@ export async function callTool(name, args, ctx) {
         personaId,
         metrics: nextMetrics,
         memberMetrics: nextMemberMetrics,
-        moodTag,
+        moodTag: authoritative?.moodTag || moodTag,
+        eventType: authoritative?.eventType || classifyBondEvent('', eventType),
         turnCount: bond.turn_count + 1,
       })
 
@@ -457,7 +512,7 @@ export async function callTool(name, args, ctx) {
         metrics: nextMetrics,
         memberMetrics: nextMemberMetrics,
         appliedDeltas: normalized,
-        moodTag,
+          moodTag: authoritative?.moodTag || moodTag,
         turnCount: bond.turn_count + 1,
       }
     }

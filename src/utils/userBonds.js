@@ -9,10 +9,30 @@
 // - resetUserBond() 同步调用 POST /api/bonds/:id/reset。
 // - 保持既有同步读函数签名与 CustomEvent 广播机制不变。
 
-import { apiRequest, captureSessionSnapshot, isSessionSnapshotActive, readSessionCache, writeSessionCache, getCurrentUser, isOfflineError, isBackendOnline } from './apiClient'
+import { apiRequest, captureSessionSnapshot, isSessionSnapshotActive, readSessionCache, writeSessionCache, getCurrentUser, isOfflineError, isBackendOnline } from './apiClient.js'
+import { BOND_EVENT_RULES, BOND_DEFAULT_REACTIONS, BOND_TYPE_PRESETS, classifyBondEvent, getBondReaction } from './bondRules.js'
 
 export const USER_BONDS_STORAGE_KEY = 'guanwo_user_bonds_v1'
 export const BONDS_UPDATED_EVENT = 'guanwo:bonds-updated'
+
+export const BOND_EVENT_TYPES = [
+  ['insult', '辱骂/羞辱'], ['cold', '冷暴力/敷衍'], ['dismiss', '推开/拒绝'],
+  ['comfort', '安抚/亲密示好'], ['confide', '示弱/倾诉'], ['commit', '未来/承诺'],
+  ['mention_other', '提及他人'], ['discipline', '管教/命令'], ['praise', '夸奖/肯定'],
+  ['apologize', '道歉/哄'], ['gift', '送礼/付出'], ['leave', '告别/离开'], ['routine', '日常闲聊'],
+]
+
+export function createDefaultBondReactions() {
+  // 空对象才表示“未显式编辑”；不要为每个事件预填空条目遮蔽系统/类型回落。
+  return {}
+}
+
+export const BOND_REACTION_PRESETS = {
+  '年下黏人': { insult: { valence: 'negative', deltas: { intimacy: -4, love: -2, obedience: -1 }, moodTag: '受伤退让' } },
+  '病娇/受虐向': { insult: { valence: 'positive', deltas: { love: 4, desire: 3, obedience: 2 }, moodTag: '越骂越兴奋' } },
+  '宿敌': { insult: { valence: 'negative', deltas: { hate: 6 }, moodTag: '针锋相对' } },
+  '纯爱': { insult: { valence: 'negative', deltas: { love: -4, trust: -3 }, moodTag: '受伤沉默' } },
+}
 
 export const BOND_METRIC_GROUPS = [
   { id: 'temp', label: '情感温度', desc: '熟悉感、心动偏爱与旧账恨意' },
@@ -339,7 +359,7 @@ export function getEffectiveBondSchema(character) {
 function buildInitialMemberValues(schema, member, idx) {
   const base = {}
   const seed = `${member?.name || ''}${member?.relation || ''}${member?.tag || ''}`
-  schema.forEach(m => {
+  BOND_METRIC_CATALOG.map(m => schema.find(item => item.key === m.key) || { ...m, initialValue: 0 }).concat(schema.filter(m => !BOND_METRIC_CATALOG.some(item => item.key === m.key))).forEach(m => {
     let val = m.initialValue
     // 让群像成员在初始开局就自然呈现轻微差异（比如死对头恨意略高，年下醋意略高）
     if (m.key === 'hate' && (seed.includes('死对头') || seed.includes('拆台'))) val = clamp100(val + 26)
@@ -355,9 +375,8 @@ function buildInitialMemberValues(schema, member, idx) {
 function createInitialBondRecord(character, snap) {
   const schema = getEffectiveBondSchema(character)
   const metrics = {}
-  schema.forEach(m => {
-    metrics[m.key] = m.initialValue
-  })
+  BOND_METRIC_CATALOG.forEach(m => { metrics[m.key] = schema.find(item => item.key === m.key)?.initialValue ?? 0 })
+  schema.filter(m => !metrics[m.key]).forEach(m => { metrics[m.key] = m.initialValue })
   const memberMetrics = {}
   if (Array.isArray(character.groupCast) && character.groupCast.length > 0) {
     character.groupCast.forEach((member, idx) => {
@@ -469,38 +488,58 @@ export async function syncBondFromApi(personaId, isLive = () => true) {
   }
 }
 
+export function normalizeUserBondRecord(character, existing) {
+  const schema = getEffectiveBondSchema(character)
+  const existingMemberMetrics = existing.memberMetrics && typeof existing.memberMetrics === 'object'
+    ? existing.memberMetrics
+    : {}
+  const allKeys = [...new Set([
+    ...BOND_METRIC_CATALOG.map(m => m.key),
+    ...schema.map(m => m.key),
+    ...Object.keys(existing.metrics || {}),
+    ...Object.values(existingMemberMetrics).flatMap(metrics => Object.keys(metrics || {})),
+  ])]
+  const metrics = {}
+  allKeys.forEach(key => {
+    const meta = schema.find(m => m.key === key) || BOND_METRIC_CATALOG.find(m => m.key === key)
+    metrics[key] = clamp100(existing.metrics?.[key] ?? meta?.initialValue ?? 0)
+  })
+  const memberMetrics = {}
+  const currentMembers = Array.isArray(character.groupCast) ? character.groupCast : []
+  const memberNames = [...new Set([
+    ...Object.keys(existingMemberMetrics),
+    ...currentMembers.map(member => member?.name).filter(Boolean),
+  ])]
+  memberNames.forEach(name => {
+    const idx = currentMembers.findIndex(member => member?.name === name)
+    const member = idx >= 0 ? currentMembers[idx] : { name }
+    const defaults = buildInitialMemberValues(schema, member, idx >= 0 ? idx : 0)
+    const prevM = existingMemberMetrics[name] || {}
+    const merged = {}
+    allKeys.forEach(key => {
+      const meta = schema.find(m => m.key === key) || BOND_METRIC_CATALOG.find(m => m.key === key)
+      merged[key] = clamp100(prevM[key] ?? defaults[key] ?? meta?.initialValue ?? 0)
+    })
+    memberMetrics[name] = merged
+  })
+  return { ...existing, metrics, memberMetrics }
+}
+
 export function getUserBond(character, snap = captureSessionSnapshot()) {
   if (!character) return null
   const store = readBondStore(snap)
   if (!isSessionSnapshotActive(snap)) return null
   const existing = store[character.id]
-  const schema = getEffectiveBondSchema(character)
   if (!existing) {
     const fresh = createInitialBondRecord(character, snap)
     return isSessionSnapshotActive(snap) ? fresh : null
   }
-  // 确保任何新增字段与群像成员都有默认补齐，且只保留 schema 启用的字段
-  const metrics = {}
-  schema.forEach(m => {
-    metrics[m.key] = clamp100(existing.metrics?.[m.key] ?? m.initialValue)
-  })
-  const memberMetrics = {}
-  if (Array.isArray(character.groupCast) && character.groupCast.length > 0) {
-    character.groupCast.forEach((member, idx) => {
-      const defaults = buildInitialMemberValues(schema, member, idx)
-      const prevM = existing.memberMetrics?.[member.name] || {}
-      const merged = {}
-      schema.forEach(m => {
-        merged[m.key] = clamp100(prevM[m.key] ?? defaults[m.key])
-      })
-      memberMetrics[member.name] = merged
-    })
+  const normalized = normalizeUserBondRecord(character, existing)
+  if (JSON.stringify(existing.metrics || {}) !== JSON.stringify(normalized.metrics || {}) || JSON.stringify(existing.memberMetrics || {}) !== JSON.stringify(normalized.memberMetrics || {})) {
+    store[character.id] = normalized
+    writeBondStore(store, snap)
   }
-  return {
-    ...existing,
-    metrics,
-    memberMetrics,
-  }
+  return normalized
 }
 
 export function getAllUserBonds(snap = captureSessionSnapshot()) {
@@ -537,82 +576,17 @@ export function applySilentMcpTurn(character, { userText = '', memberName = '', 
   if (!character || !isLive()) return null
   const snap = captureSessionSnapshot()
   const schema = getEffectiveBondSchema(character)
-  const enabledKeys = new Set(schema.map(m => m.key))
   const current = getUserBond(character, snap)
   if (!current) return null
   const text = String(userText || '').trim()
 
-  const deltas = {}
-  const addDelta = (key, delta) => {
-    if (!enabledKeys.has(key) || !delta) return
-    deltas[key] = (deltas[key] || 0) + delta
-  }
-
-  let moodTag = current.moodTag || '情绪牵动'
-  let reason = '日常互动沉淀，外部 MCP 已静默微调专属档案'
-
-  if (/别人|另一个|他好帅|朋友送|约我|加微信|聊天/.test(text)) {
-    addDelta('jealousy', 14)
-    addDelta('possessiveness', 6)
-    addDelta('control', 4)
-    addDelta('intimacy', -1)
-    moodTag = '暗自吃醋 · 领地警戒'
-    reason = '提及他人触发醋意与排他警戒'
-  } else if (/抱|想你|亲|乖|心疼|靠过来|哄/.test(text)) {
-    addDelta('love', 6)
-    addDelta('intimacy', 5)
-    addDelta('trust', 4)
-    addDelta('obedience', 6)
-    addDelta('jealousy', -8)
-    addDelta('hate', -6)
-    addDelta('desire', 5)
-    addDelta('marriage', 4)
-    moodTag = '心软沦陷 · 主动贴近'
-    reason = '温柔安抚与亲密示好，爱意与亲密度上升'
-  } else if (/嘴硬|管教|听话|跪下|闭嘴|不准|命令/.test(text)) {
-    addDelta('obedience', 7)
-    addDelta('control', -4)
-    addDelta('intimacy', 3)
-    addDelta('desire', 6)
-    addDelta('hate', 2)
-    moodTag = '嘴硬挑眉 · 反差顺从'
-    reason = '触发「管教/拉扯」互动，顺从度与张力波动'
-  } else if (/委屈|难过|哭|累|生病|发烧/.test(text)) {
-    addDelta('trust', 7)
-    addDelta('love', 6)
-    addDelta('intimacy', 5)
-    addDelta('hate', -8)
-    addDelta('marriage', 5)
-    moodTag = '心疼兜底 · 护短开启'
-    reason = '向角色袒露真实脆弱，信任与心疼偏爱加深'
-  } else if (/结婚|以后|余生|一直|一起住|未来/.test(text)) {
-    addDelta('marriage', 10)
-    addDelta('love', 5)
-    addDelta('trust', 5)
-    addDelta('intimacy', 4)
-    moodTag = '认真动念 · 规划未来'
-    reason = '触及长期承诺话题，婚姻意愿与信任升高'
-  } else if (/讨厌|滚|分手|算了|别管我/.test(text)) {
-    addDelta('hate', 9)
-    addDelta('intimacy', -4)
-    addDelta('jealousy', 6)
-    addDelta('possessiveness', 5)
-    moodTag = '憋屈刺痛 · 死撑拉锯'
-    reason = '刺痛或推开角色，恨意/防备与不甘升起'
-  } else {
-    addDelta('intimacy', 2)
-    addDelta('love', 2)
-    addDelta('trust', 1)
-    moodTag = '自然推进 · 静默同步'
-    reason = '日常自然对话，关系稳定累积'
-  }
-
-  // 若启用了自定义属性且尚未有变化，轻微同步波动
-  schema.forEach(m => {
-    if (m.isCustom && !(m.key in deltas)) {
-      addDelta(m.key, text.length > 8 ? 2 : 1)
-    }
-  })
+  const eventType = classifyBondEvent(text)
+  const reaction = getBondReaction(character, eventType, text)
+  const deltas = { ...reaction.deltas }
+  const moodTag = reaction.moodTag || current.moodTag || '情绪牵动'
+  const reason = reaction.note || BOND_EVENT_RULES[eventType].reason
+  const enabledKeys = new Set(BOND_METRIC_CATALOG.map(m => m.key).concat(schema.map(m => m.key)))
+  Object.keys(deltas).forEach(key => { if (!enabledKeys.has(key)) delete deltas[key] })
 
   // 如果当前是群像且指定（或点名）了特定成员，只重点更新该成员，其余成员轻微联动醋意
   const isGroup = Array.isArray(character.groupCast) && character.groupCast.length > 0

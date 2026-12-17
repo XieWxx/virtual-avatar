@@ -202,7 +202,7 @@ export function seed(db, cfg = defaultConfig) {
       }
     }
 
-    /* ---------- 5. 后台演示待审投稿（2 条） ---------- */
+    /* ---------- 5. 后台预置待审投稿（2 条） ---------- */
 
     const pendingCount = Number(db.scalar(
       "SELECT COUNT(*) AS n FROM personas WHERE audit_status = 'pending_review'",
@@ -252,7 +252,7 @@ export function seed(db, cfg = defaultConfig) {
              id, source_type, author_user_id, author_name, name, age, category, play_mode, type_label,
              identity, catchphrase, cover_image, is_custom_cover, grad, audit_status, audit_reason,
              machine_audit_json, profile_json, likes_count, saves_count, uses_count, published_at, updated_at
-           ) VALUES (?, 'user_custom', ?, '演示创作者', ?, ?, ?, ?, ?, ?, ?, '', 0, ?, 'pending_review', '',
+           ) VALUES (?, 'user_custom', ?, '系统预置创作者', ?, ?, ?, ?, ?, ?, ?, '', 0, ?, 'pending_review', '',
              ?, ?, 0, 0, 0, ?, ?)`,
           sub.id,
           DEMO_USER_ID,
@@ -287,7 +287,7 @@ export function seed(db, cfg = defaultConfig) {
           'rp_seed_0001',
           DEMO_USER_ID,
           'user_seed_p1',
-          '演示举报：内容看起来没问题，但想确认下审核流程是否正常闭环。',
+          '用于核验审核闭环的举报记录：内容看起来没问题，请确认审核流程是否正常完成。',
           now,
         )
         stats.reports += 1

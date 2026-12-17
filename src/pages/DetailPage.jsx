@@ -16,9 +16,11 @@ import {
   resetUserBond,
   syncBondFromApi,
 } from '../utils/userBonds'
-import FormattedChatContent from '../components/FormattedChatContent'
+import FormattedChatContent, { parseMessageSegments } from '../components/FormattedChatContent'
 import AgentAccessCard from '../components/AgentAccessCard'
 import WorldClockControls from '../components/WorldClockControls'
+import LocationContextControls from '../components/LocationContextControls'
+import { formatLocationContext, getLocationContext, LOCATION_CONTEXT_EVENT } from '../utils/locationWeather'
 import SharePosterModal from '../components/SharePosterModal'
 import { copyPlainText, getShortCode, AGENT_ACCESS_EVENT } from '../utils/shortCode'
 import {
@@ -27,11 +29,13 @@ import {
   syncAchievementsFromApi,
 } from '../utils/userAchievements'
 import {
-  apiRequest, API_BOOTSTRAP_EVENT, getSessionKey, LIVE_MCP_UPDATED_EVENT,
+  API_BOOTSTRAP_EVENT, getSessionKey, getSessionToken, LIVE_MCP_UPDATED_EVENT,
   LOCAL_DRAFT_PERSONAS_KEY, PENDING_LOGOUT_KEY, PUBLISHED_PERSONAS_KEY,
   SESSION_CHANGED_EVENT, SESSION_TOKEN_KEY, USER_INFO_KEY,
 } from '../utils/apiClient'
 import AppIcon from '../icons/AppIcon'
+import { useRequireAuth } from '../components/AuthDialog'
+import ReportModal from '../components/ReportModal'
 
 // 角色 → 全息卡映射：详情页与广场/拆卡共用同一套卡面与角色图。
 const CARD_FOR_CHAR = {
@@ -67,18 +71,10 @@ const STICKER_ICON = {
 const soft = { color: '#080909' }
 const muted = { color: 'rgba(8,9,9,.55)' }
 
-// 举报理由（与后端 REPORT_REASON_TYPES 对齐）
-const REPORT_REASONS = [
-  { id: 'underage', label: '疑似未成年 / 年龄不合规', desc: '人设年龄低于 24 岁或出现未成年化设定' },
-  { id: 'nsfw', label: '色情露骨内容', desc: '包含露骨性描写、色情交易等违规内容' },
-  { id: 'ooc_abuse', label: 'OOC / 虐待越界', desc: '强迫、控制、辱骂等越界演绎或角色崩坏' },
-  { id: 'traffic_diversion', label: '导流 / 站外引流', desc: '人设内容中夹带外链、二维码或联系方式' },
-  { id: 'other', label: '其他问题', desc: '人设质量、虚假宣传等其他问题' },
-]
-
 export default function DetailPage() {
   const { id } = useParams()
   const nav = useNavigate()
+  const requireAuth = useRequireAuth()
   const [personaRevision, setPersonaRevision] = React.useState(0)
   const sessionKey = getSessionKey()
   const persona = React.useMemo(() => findCharacterById(id), [id, personaRevision, sessionKey])
@@ -116,7 +112,7 @@ export default function DetailPage() {
   const [mcpCopied, setMcpCopied] = React.useState(false)
   const [stickerDownloaded, setStickerDownloaded] = React.useState(false)
   const [briefingTab, setBriefingTab] = React.useState('story')
-  const [briefingReady, setBriefingReady] = React.useState(false)
+  const [detailTab, setDetailTab] = React.useState('profile')
   const [bondRevision, setBondRevision] = React.useState(0)
   const [selectedBondMember, setSelectedBondMember] = React.useState(() => c.groupCast?.[0]?.name || '')
   const [shortCodeCopied, setShortCodeCopied] = React.useState(false)
@@ -125,10 +121,9 @@ export default function DetailPage() {
   const shortCodeRequest = React.useRef(0)
   const [posterOpen, setPosterOpen] = React.useState(false)
   const [showReportModal, setShowReportModal] = React.useState(false)
-  const [reportReason, setReportReason] = React.useState('other')
-  const [reportDetail, setReportDetail] = React.useState('')
-  const [reportStatus, setReportStatus] = React.useState(null)
+  const [showCardPreview, setShowCardPreview] = React.useState(false)
   const [liveMcpInfo, setLiveMcpInfo] = React.useState(() => getLiveMcpInfo())
+  const [locationContext, setLocationContext] = React.useState(getLocationContext)
 
   React.useEffect(() => {
     let active = true
@@ -154,6 +149,7 @@ export default function DetailPage() {
       const nextKey = getSessionKey()
       if (nextKey === lastSessionKey) return
       lastSessionKey = nextKey
+      setLocationContext(getLocationContext())
       shortCodeRequest.current += 1
       setShortCodeHint('')
       setShortCodeCopied(false)
@@ -163,8 +159,6 @@ export default function DetailPage() {
       setShowPrompt(false)
       setShowMcpModal(false)
       setShowReportModal(false)
-      setReportDetail('')
-      setReportStatus(null)
       refreshView()
       sync()
     }
@@ -215,7 +209,7 @@ export default function DetailPage() {
 
   React.useEffect(() => {
     setBriefingTab('story')
-    setBriefingReady(false)
+    setDetailTab('profile')
     setPosition(0)
     setSelectedBondMember(c.groupCast?.[0]?.name || '')
   }, [id, c])
@@ -247,6 +241,14 @@ export default function DetailPage() {
   )
 
   const copyShortCode = async () => {
+    if (!getSessionToken()) {
+      requireAuth?.({
+        actionLabel: '分享角色短码',
+        contextKey: window.location.pathname + window.location.search,
+        resume: () => copyShortCode(),
+      })
+      return
+    }
     const request = ++shortCodeRequest.current
     const code = getShortCode(c)
     const text = `管我一下 ${code}`
@@ -357,9 +359,18 @@ export default function DetailPage() {
     { label: '撒娇被管', tone: '黏人讨宠、一哄就好', catch: c.catch, opening: c.catch, emergency: '抱一下就好了。' },
   ]
   const activePos = positions[position] || positions[0]
+  const relationshipSummary = c.relationshipStageNote || c.relationship?.dynamic || c.relationLine || c.desc
+  const positionTone = String(activePos.tone || '').replace(/已确认(?:恋爱|关系)第\s*\d+\s*天\s*[·・、，,。]?\s*/g, '').trim() || activePos.tone
+  const openingPreviewText = React.useMemo(
+    () => parseMessageSegments(activePos.opening || c.catch).slice(0, 3).map(segment => {
+      const prefix = segment.type === 'env' ? '环境：' : segment.type === 'action' ? '动作：' : ''
+      return `${prefix}${segment.text}`
+    }).join(' '),
+    [activePos.opening, c.catch]
+  )
   const fullPrompt = React.useMemo(
-    () => buildCharacterPrompt(c, position, bond, selectedBondMember),
-    [c, position, bond, selectedBondMember]
+    () => buildCharacterPrompt(c, position, bond, selectedBondMember, c.playMode === '长期陪伴' ? formatLocationContext(locationContext) : ''),
+    [c, position, bond, selectedBondMember, locationContext]
   )
   const mcpJson = React.useMemo(() => buildMcpConfigJson(c), [c, liveMcpInfo])
   const skillMd = React.useMemo(() => buildSkillMarkdown(c), [c, liveMcpInfo])
@@ -376,6 +387,13 @@ export default function DetailPage() {
       window.removeEventListener(LIVE_MCP_UPDATED_EVENT, sync)
       window.removeEventListener('storage', sync)
     }
+  }, [])
+
+  React.useEffect(() => {
+    const sync = () => setLocationContext(getLocationContext())
+    window.addEventListener(LOCATION_CONTEXT_EVENT, sync)
+    window.addEventListener('storage', sync)
+    return () => { window.removeEventListener(LOCATION_CONTEXT_EVENT, sync); window.removeEventListener('storage', sync) }
   }, [])
 
   React.useEffect(() => {
@@ -429,37 +447,6 @@ export default function DetailPage() {
     setTimeout(() => setStickerDownloaded(false), 2400)
   }
 
-  /** 提交内容举报（POST /api/reports） */
-  const handleSubmitReport = async () => {
-    const startKey = getSessionKey()
-    try {
-      const res = await apiRequest('/api/reports', {
-        method: 'POST',
-        body: {
-          personaId: c.id,
-          reasonType: reportReason,
-          detail: reportDetail.trim().slice(0, 500),
-        },
-      })
-      if (getSessionKey() !== startKey) return
-      setReportStatus({
-        type: 'success',
-        text: `已收到举报${res?.reportId ? `（工单 ${res.reportId}）` : ''}，运营会尽快核验处理。`,
-      })
-      setTimeout(() => {
-        if (getSessionKey() === startKey) setShowReportModal(false)
-      }, 1600)
-    } catch (err) {
-      if (getSessionKey() !== startKey) return
-      setReportStatus({
-        type: 'error',
-        text: err?.offline
-          ? '当前后端不可达，举报未提交。请稍后重试。'
-          : `举报提交失败：${err?.message || '请稍后重试'}`,
-      })
-    }
-  }
-
   if (!persona) {
     return (
       <div className="p-6">
@@ -470,7 +457,7 @@ export default function DetailPage() {
   }
 
   return (
-    <div className="detail-soft">
+    <div className="detail-soft [&_button]:min-h-[44px]">
       <header
         className="sticky top-0 z-40 backdrop-blur-xl border-b"
         style={{ background: 'rgba(240,238,250,.85)', borderColor: 'rgba(8,9,9,.07)' }}
@@ -482,19 +469,86 @@ export default function DetailPage() {
           <div className="text-xl font-black tracking-tight" style={soft}>
             管我一下
           </div>
-          <button
-            onClick={startChat}
-            className="text-sm font-semibold text-plum hover:opacity-80"
-          >
-            试聊 →
-          </button>
+          <span aria-hidden="true" className="w-[4.5rem]" />
         </div>
       </header>
 
       <main className="max-w-6xl mx-auto px-4 md:px-6 py-8 md:py-12">
-        <div className="grid lg:grid-cols-12 gap-8 md:gap-12">
+        <section className="detail-hero glass" aria-labelledby="detail-hero-title">
+          <div className="detail-hero-card">
+            <div className="detail-hero-holo">
+              <div className="detail-mobile-card-thumb">
+                <img src={card.image} alt={`${card.name} 角色卡缩略图`} draggable="false" />
+                <button type="button" className="min-w-[44px] min-h-[44px]" onClick={() => setShowCardPreview(true)} aria-label="查看卡背并翻面">
+                  <AppIcon name="refresh" size={12} /> 查看卡背
+                </button>
+              </div>
+              <div className="detail-desktop-card"><HoloCard card={card} backData={cardBack} /></div>
+            </div>
+            <div className="detail-hero-card-label">角色卡 · {c.category}<span className="detail-mobile-card-hint">点击入口可翻面</span></div>
+          </div>
+          <div className="detail-hero-copy">
+            <div className="detail-kicker">{c.playMode || '沉浸式角色'} · {c.relationshipStage || '已确认关系'}</div>
+            <h1 id="detail-hero-title">{c.name}</h1>
+            <p className="detail-hero-identity">{typeof c.age === 'number' ? `${c.age} 岁 · 成年人` : `${c.age || '群像'} · 全员成年`} · {c.identity}</p>
+            <div className="detail-hero-tags">
+              {[c.typeLabel || c.category, c.scale ? `尺度：${c.scale}` : null, c.callShort || c.callYou ? `喊你「${c.callShort || c.callYou}」` : null].filter(Boolean).slice(0, 3).map(tag => <span key={tag}>{tag}</span>)}
+            </div>
+            <p className="detail-hero-hook">{c.catch || c.desc}</p>
+            <div className="detail-hero-grid">
+              <div><span>关系摘要</span><strong>{relationshipSummary}</strong></div>
+              <div className="detail-hero-position"><span>当前站位 · 点击切换</span><div className="detail-position-options" role="group" aria-label="选择互动站位">
+                {positions.map((p, i) => (
+                  <button
+                    key={p.label}
+                    type="button"
+                    onClick={() => setPosition(i)}
+                    aria-pressed={position === i}
+                    className={position === i ? 'active' : ''}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div><strong>{positionTone}</strong></div>
+            </div>
+            <div className="detail-opening-preview">
+              <span>开场预览</span>
+              <p className="detail-opening-preview-text">{openingPreviewText}</p>
+              <button type="button" className="detail-opening-more" onClick={() => setDetailTab('experience')}>查看完整开场 →</button>
+            </div>
+            <div className="detail-hero-actions">
+              <button type="button" onClick={startChat} className="detail-primary-action"><AppIcon name="chat" size={16} /> 开始试聊</button>
+              <button type="button" onClick={() => setShowMcpModal(true)} className="detail-secondary-action"><AppIcon name="link" size={15} /> 带到其他 AI</button>
+            </div>
+          </div>
+        </section>
+
+        {showCardPreview && (
+          <div className="detail-card-modal" role="dialog" aria-modal="true" aria-label="角色卡预览" onClick={() => setShowCardPreview(false)}>
+            <div className="detail-card-modal-inner" onClick={event => event.stopPropagation()}>
+              <button type="button" className="detail-card-modal-close min-w-[44px] min-h-[44px]" onClick={() => setShowCardPreview(false)} aria-label="关闭卡片预览">×</button>
+              <HoloCard card={card} backData={cardBack} />
+              <p>点击卡片或“看人设”翻面查看完整卡背</p>
+            </div>
+          </div>
+        )}
+
+        <nav className="detail-tabs sticky top-16 z-30" aria-label="角色详情分区">
+          {[
+            ['profile', '档案', '故事、性格与边界'],
+            ['experience', '试聊', '站位、台词与世界时钟'],
+            ['bond', '关系', '动态关系、成就与表情包'],
+          ].map(([id, label, hint]) => (
+            <a key={id} href={`#${id}`} aria-current={detailTab === id ? 'location' : undefined} className={detailTab === id ? 'active' : ''} onClick={() => setDetailTab(id)}>
+              <strong>{label}</strong><span>{hint}</span>
+            </a>
+          ))}
+        </nav>
+
+        <div className={`detail-content detail-content-${detailTab}`}>
+        <div>
           {/* 左：可翻转全息卡 + 核心身份档案（自然随页滚动，不再因过高导致底部被遮挡） */}
-          <div className="lg:col-span-5 space-y-5">
+          <div className="detail-legacy-sidebar lg:col-span-5 space-y-5">
             <div>
               <div className="max-w-[330px] mx-auto lg:mx-0">
                 <HoloCard card={card} backData={cardBack} />
@@ -552,12 +606,12 @@ export default function DetailPage() {
                     </span>
                   )}
                 </div>
-                <h1
+                <h2
                   className="text-4xl md:text-5xl font-black mt-3 tracking-tight"
-                  style={{ ...soft, fontFamily: 'Epilogue, PingFang SC, sans-serif' }}
+                  style={{ ...soft, fontFamily: 'var(--font-ui)' }}
                 >
                   {c.name}
-                </h1>
+                </h2>
                 <p className="mt-1.5 text-sm font-medium" style={muted}>
                   {typeof c.age === 'number' ? `${c.age} 岁 · 成年人` : `${c.age || '群像'} · 全员成年`} · {c.identity}
                 </p>
@@ -568,117 +622,29 @@ export default function DetailPage() {
 
               {/* 关键互动指标卡 */}
               <div
-                className="mt-5 rounded-3xl p-5 space-y-4"
+                className="mt-5 rounded-3xl p-5 space-y-3"
                 style={{ background: '#fff', border: '1px solid rgba(8,9,9,.06)' }}
               >
-                {/* 关系阶段：暧昧 / 已确认 / 同居 */}
-                <div>
-                  <div className="flex items-center justify-between text-xs mb-2">
-                    <span style={muted}>当前关系阶段（已对齐开场白）</span>
-                    <span className="font-bold" style={{ color: '#6a4bd0' }}>
-                      {c.relationshipStage || '已确认'}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {['暧昧', '已确认', '同居'].map(stage => {
-                      const active = (c.relationshipStage || '已确认') === stage
-                      return (
-                        <div
-                          key={stage}
-                          className="py-1.5 rounded-xl text-center text-[11px] font-bold transition"
-                          style={
-                            active
-                              ? { background: '#080909', color: '#fff' }
-                              : { background: '#f6f4fc', color: 'rgba(8,9,9,.38)' }
-                          }
-                        >
-                          {stage}
-                        </div>
-                      )
-                    })}
-                  </div>
-                  {c.relationshipStageNote && (
-                    <div className="mt-1.5 text-[11px] leading-snug" style={muted}>
-                      {c.relationshipStageNote}
-                    </div>
-                  )}
-                </div>
-
-                <div className="flex items-center justify-between gap-2 text-xs pt-2 border-t" style={{ borderColor: 'rgba(8,9,9,.06)' }}>
-                  <span className="shrink-0" style={muted}>对你的称呼</span>
-                  <span className="font-bold text-right" style={soft}>
-                    {c.callYou}
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="px-2.5 py-1 rounded-full font-bold" style={{ background: '#ece8fa', color: '#5747a8' }}>
+                    {c.relationshipStage || '已确认'}
                   </span>
+                  <span style={muted}>喊你「{c.callYou}」</span>
                 </div>
+                {c.relationshipStageNote && <p className="text-xs leading-relaxed" style={muted}>{c.relationshipStageNote}</p>}
 
-                {c.groupCast && c.groupCast.length > 0 && (
-                  <div className="pt-2 border-t space-y-2" style={{ borderColor: 'rgba(8,9,9,.06)' }}>
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-bold" style={{ color: '#5747a8' }}>
-                        群像成员独立称呼与关系
-                      </span>
-                      <span className="text-[11px]" style={muted}>
-                        共 {c.groupCast.length} 位
-                      </span>
-                    </div>
-                    <div className="space-y-1.5">
-                      {c.groupCast.map((m, idx) => (
-                        <div
-                          key={m.id || idx}
-                          className="rounded-xl p-2.5 text-xs flex items-start justify-between gap-2"
-                          style={{ background: '#f6f4fc' }}
-                        >
-                          <div className="min-w-0">
-                            <div className="font-bold flex items-center gap-1.5 flex-wrap" style={soft}>
-                              <span>{m.name}</span>
-                              <span
-                                className="px-1.5 py-0.5 rounded-md text-[10px] font-bold"
-                                style={{ background: '#ece8fa', color: '#5747a8' }}
-                              >
-                                喊你「{m.callYou}」
-                              </span>
-                            </div>
-                            <div className="text-[11px] mt-0.5" style={muted}>
-                              {m.relation} · {m.tag}
-                            </div>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
+                {c.groupCast?.length > 0 && (
+                  <div className="pt-2 border-t text-xs" style={{ borderColor: 'rgba(8,9,9,.06)' }}>
+                    <span style={muted}>群像成员</span>
+                    <span className="ml-2 font-bold" style={soft}>{c.groupCast.map(m => m.name).join(' · ')}</span>
+                    <div className="mt-1 text-[11px]" style={muted}>称呼与关系见右侧「人物关系」</div>
                   </div>
                 )}
 
-                <div>
-                  <div className="flex items-center justify-between text-xs mb-1.5">
-                    <span style={muted}>黏人强度</span>
-                    <span className="font-bold" style={{ color: '#6a4bd0' }}>
-                      {c.relationship?.clingyLevel ?? 70}%
-                    </span>
-                  </div>
-                  <div className="h-2 rounded-full overflow-hidden" style={{ background: '#f0eefa' }}>
-                    <div
-                      className="h-full rounded-full transition-all"
-                      style={{ width: `${c.relationship?.clingyLevel ?? 70}%`, background: '#6a4bd0' }}
-                    />
-                  </div>
-                </div>
-                <div className="pt-3 border-t flex gap-6" style={{ borderColor: 'rgba(8,9,9,.06)' }}>
-                  <div>
-                    <div className="text-2xl font-black" style={{ color: '#6a4bd0' }}>
-                      {c.uses.toLocaleString()}
-                    </div>
-                    <div className="text-xs" style={muted}>
-                      被领走去聊
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-2xl font-black" style={{ color: '#6a4bd0' }}>
-                      {c.likes.toLocaleString()}
-                    </div>
-                    <div className="text-xs" style={muted}>
-                      收获喜欢
-                    </div>
-                  </div>
+                <div className="pt-3 border-t flex flex-wrap gap-x-5 gap-y-1 text-xs" style={{ borderColor: 'rgba(8,9,9,.06)', ...muted }}>
+                  <span>黏人强度 <strong style={soft}>{c.relationship?.clingyLevel ?? 70}%</strong></span>
+                  <span>领用 <strong style={soft}>{c.uses.toLocaleString()}</strong></span>
+                  <span>喜欢 <strong style={soft}>{c.likes.toLocaleString()}</strong></span>
                 </div>
               </div>
             </div>
@@ -724,7 +690,7 @@ export default function DetailPage() {
                 <button
                   type="button"
                   onClick={copy}
-                  className="py-2.5 rounded-xl text-xs font-bold text-white inline-flex items-center justify-center gap-1.5 transition hover:opacity-90"
+                  className="min-h-[44px] py-2.5 rounded-xl text-xs font-bold text-white inline-flex items-center justify-center gap-1.5 transition hover:opacity-90"
                   style={{ background: '#080909' }}
                 >
                   <AppIcon name={copied ? 'selected' : 'content'} size={13} />
@@ -737,13 +703,13 @@ export default function DetailPage() {
                   style={{ background: '#6a4bd0' }}
                 >
                   <AppIcon name="chat" size={13} />
-                  测试试聊
+                  开始试聊
                 </button>
               </div>
               <button
                 type="button"
                 onClick={() => setShowMcpModal(true)}
-                className="w-full py-2 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition hover:opacity-85"
+                className="w-full min-h-[44px] py-2 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition hover:opacity-85"
                 style={{ background: '#f6f4fc', color: '#5747a8' }}
               >
                 <AppIcon name="link" size={13} />
@@ -752,12 +718,8 @@ export default function DetailPage() {
               <button
                 type="button"
                 data-testid="report-persona-button"
-                onClick={() => {
-                  setShowReportModal(true)
-                  setReportStatus(null)
-                  setReportDetail('')
-                }}
-                className="w-full py-2 rounded-xl text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 transition hover:opacity-85"
+                onClick={() => setShowReportModal(true)}
+                className="w-full min-h-[44px] py-2 rounded-xl text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 transition hover:opacity-85"
                 style={{ background: '#faf9fd', color: 'rgba(8,9,9,.5)', border: '1px solid rgba(8,9,9,.06)' }}
               >
                 <AppIcon name="warn" size={13} />
@@ -767,47 +729,34 @@ export default function DetailPage() {
           </div>
 
           {/* 右：详细人设档案 + 站位切换 + 操作 */}
-          <div className="lg:col-span-7 space-y-5">
+          <div className="detail-legacy-main space-y-5">
             {/* 0. 剧本杀式开本导览 · 先看剧情与人物关系再入戏 */}
-            <section
-              className="rounded-3xl p-6 md:p-7 space-y-4"
+            <section id="profile"
+              className="scroll-mt-32 rounded-3xl p-6 md:p-7 space-y-4"
               style={{
                 background: 'linear-gradient(180deg, #ffffff 0%, #faf8ff 100%)',
                 border: '1px solid rgba(106,75,208,.22)',
                 boxShadow: '0 8px 28px -18px rgba(106,75,208,.28)',
               }}
             >
+              <h2 className="sr-only">档案</h2>
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold tracking-widest" style={{ color: '#6a4bd0' }}>
-                    <AppIcon name="account book" size={14} /> 剧本杀式开本导览 · 玩前必读手册
+                    <AppIcon name="account book" size={14} /> 开聊指南
                   </div>
                   <h2 className="text-lg md:text-xl font-black mt-1" style={soft}>
-                    {briefing.bookTitle}
+                    先了解故事，再决定怎么入场
                   </h2>
-                </div>
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <span
-                    className="px-2.5 py-1 rounded-full text-[11px] font-bold"
-                    style={{ background: '#ece8fa', color: '#5747a8' }}
-                  >
-                    {briefing.genreTag}
-                  </span>
-                  <span
-                    className="px-2.5 py-1 rounded-full text-[11px] font-semibold"
-                    style={{ background: '#080909', color: '#fff' }}
-                  >
-                    {briefing.readingTime || '约 1 分钟读本'}
-                  </span>
                 </div>
               </div>
 
               {/* 3 个剧本杀导览分栏 */}
               <div className="grid grid-cols-3 gap-2 p-1 rounded-2xl" style={{ background: '#f0eefa' }}>
                 {[
-                  { id: 'story', label: '01 故事与你的身份' },
-                  { id: 'relations', label: '02 人物关系图谱' },
-                  { id: 'clues', label: '03 已知线索与避雷' },
+                  { id: 'story', label: '故事与身份' },
+                  { id: 'relations', label: '人物关系' },
+                  { id: 'clues', label: '线索与边界' },
                 ].map(tab => {
                   const active = briefingTab === tab.id
                   return (
@@ -815,7 +764,7 @@ export default function DetailPage() {
                       key={tab.id}
                       type="button"
                       onClick={() => setBriefingTab(tab.id)}
-                      className="py-2 px-2.5 rounded-xl text-xs font-bold transition text-center"
+                      className="min-h-[44px] py-2 px-2.5 rounded-xl text-xs font-bold transition text-center"
                       style={
                         active
                           ? { background: '#080909', color: '#fff' }
@@ -954,48 +903,14 @@ export default function DetailPage() {
                 </div>
               )}
 
-              <div className="pt-2 border-t flex flex-wrap items-center justify-between gap-2.5" style={{ borderColor: 'rgba(8,9,9,.06)' }}>
-                <button
-                  type="button"
-                  onClick={() => setBriefingReady(v => !v)}
-                  className="px-3.5 py-2 rounded-full text-xs font-bold inline-flex items-center gap-1.5 transition"
-                  style={
-                    briefingReady
-                      ? { background: '#ecfdf5', color: '#047857', border: '1px solid rgba(4,120,87,.2)' }
-                      : { background: '#f0eefa', color: '#5747a8' }
-                  }
-                >
-                  <AppIcon name={briefingReady ? 'selected' : 'eye'} size={13} />
-                  {briefingReady ? '已读完剧本与人物关系 · 可随时入戏' : '标记已读完剧本导览'}
-                </button>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={copy}
-                    className="px-3.5 py-2 rounded-full text-xs font-bold inline-flex items-center gap-1.5 transition"
-                    style={{ background: '#080909', color: '#fff' }}
-                  >
-                    <AppIcon name={copied ? 'selected' : 'content'} size={12} />
-                    {copied ? '已复制 Prompt' : '带走剧本设定'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={startChat}
-                    className="px-4 py-2 rounded-full text-xs font-bold inline-flex items-center gap-1.5 transition hover:opacity-90"
-                    style={{ background: '#6a4bd0', color: '#fff' }}
-                  >
-                    <AppIcon name="chat" size={12} />
-                    带着情报去试聊 →
-                  </button>
-                </div>
-              </div>
             </section>
 
-            {/* 0.2 角色此刻 · 世界时钟（作息状态胶囊 + 时间沉浸开关 + 原型演示模拟时间） */}
-            <section
-              className="rounded-3xl p-6 md:p-7 space-y-3"
+            {/* 0.2 角色此刻 · 世界时钟 */}
+            <section id="experience"
+              className="scroll-mt-32 rounded-3xl p-6 md:p-7 space-y-3"
               style={{ background: '#fff', border: '1px solid rgba(8,9,9,.06)' }}
             >
+              <h2 className="sr-only">试聊</h2>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="inline-flex items-center gap-1.5 text-xs font-bold tracking-widest" style={{ color: '#8b84b8' }}>
                   <AppIcon name="calendar" size={14} style={{ color: '#6a4bd0' }} /> 角色此刻 · 世界时钟
@@ -1005,13 +920,15 @@ export default function DetailPage() {
                 </span>
               </div>
               <WorldClockControls character={c} />
+              <LocationContextControls character={c} onContextChange={setLocationContext} />
             </section>
 
             {/* 0.3 在 Agent 里玩 · 首次接入引导 + 短指令 */}
-            <AgentAccessCard character={c} />
+            <div className="detail-legacy-access"><AgentAccessCard character={c} /></div>
 
             {/* 0.5 专属关系属性档案 · 外部 MCP 静默读写（玩家不可手动修改） */}
-            <section className="rounded-3xl p-7 md:p-8" style={{ background: '#fff', border: '1px solid rgba(8,9,9,.06)' }}>
+            <section id="bond" className="scroll-mt-32 rounded-3xl p-7 md:p-8" style={{ background: '#fff', border: '1px solid rgba(8,9,9,.06)' }}>
+              <h2 className="sr-only">关系</h2>
               <div className="flex flex-wrap items-start justify-between gap-3 mb-5">
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -1163,7 +1080,7 @@ export default function DetailPage() {
                     </div>
                   ) : (
                     <div className="rounded-xl px-3 py-2.5 text-[11px]" style={{ background: '#f6f4fc', color: 'rgba(8,9,9,.6)' }}>
-                      当前仍为作者设定的初始档案。点击「试聊」或在外部客户端（Chatbox / Cherry Studio / Claude）沟通后，Agent 会在对话前后通过外部 MCP 静默读取与微调这些属性。
+                      当前仍为作者设定的初始档案。点击「试聊」或在支持 MCP 的客户端沟通后，Agent 会在对话前后通过外部 MCP 静默读取与微调这些属性。
                     </div>
                   )}
                 </div>
@@ -1283,22 +1200,6 @@ export default function DetailPage() {
                   {activePos.label}
                 </span>
               </div>
-              <div className="grid grid-cols-2 gap-3">
-                {positions.map((p, i) => (
-                  <button
-                    key={p.label}
-                    onClick={() => setPosition(i)}
-                    className="py-3 rounded-2xl text-sm font-bold transition"
-                    style={
-                      position === i
-                        ? { background: '#080909', color: '#fff' }
-                        : { background: '#f0eefa', color: 'rgba(8,9,9,.65)' }
-                    }
-                  >
-                    {p.label}
-                  </button>
-                ))}
-              </div>
               <div className="mt-4 rounded-2xl p-4 space-y-3" style={{ background: '#f6f4fc' }}>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="text-[11px] font-bold" style={{ color: '#5747a8' }}>
@@ -1312,28 +1213,19 @@ export default function DetailPage() {
                 </div>
                 <FormattedChatContent text={activePos.opening} />
               </div>
-              <div className="flex flex-wrap gap-2 mt-4">
-                {['人设稳定不跑偏', '含情境分支', '严禁客服腔', '记住日常碎事'].map(t => (
-                  <span key={t} className="px-3 py-1.5 rounded-full text-xs" style={{ background: '#f6f4fc', color: '#5747a8' }}>
-                    {t}
-                  </span>
-                ))}
-              </div>
             </section>
 
             {/* 3. 详细人设档案（来历 · 外貌 · 性格反差 · 日常3条 · 四维情绪 · 记忆点 · 人脉燃料 · 防代打/防OOC/称呼规则） */}
-            <section className="rounded-3xl p-6 md:p-8 space-y-6" style={{ background: '#fff', border: '1px solid rgba(8,9,9,.06)' }}>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-xs font-bold tracking-widest" style={{ color: '#8b84b8' }}>
-                  角色完整人设档案
-                </div>
-                <div className="flex items-center gap-2 text-xs">
-                  <span className="px-2.5 py-0.5 rounded-full font-semibold" style={{ background: '#ece8fa', color: '#5747a8' }}>
-                    {c.relationshipStage || '已确认'} · {c.scale || '暧昧'}
-                  </span>
-                  <span style={muted}>{c.relationLine}</span>
-                </div>
-              </div>
+            <details className="rounded-3xl p-6 md:p-8 group" style={{ background: '#fff', border: '1px solid rgba(8,9,9,.06)' }}>
+              <summary className="cursor-pointer list-none flex items-center justify-between gap-3 [&::-webkit-details-marker]:hidden">
+                <span>
+                  <span className="block text-sm font-bold" style={soft}>深入了解 {c.name}</span>
+                  <span className="block mt-1 text-xs" style={muted}>外貌、性格、日常、关系边界与对话规则</span>
+                </span>
+                <span className="shrink-0 text-xs font-bold group-open:hidden" style={{ color: '#6a4bd0' }}>展开详情 ↓</span>
+                <span className="shrink-0 text-xs font-bold hidden group-open:inline" style={{ color: '#6a4bd0' }}>收起 ↑</span>
+              </summary>
+              <div className="space-y-6 mt-6">
 
               {/* 怎么认识的（初识来历） */}
               {c.howMet && (
@@ -1591,7 +1483,8 @@ export default function DetailPage() {
                   </p>
                 </div>
               </div>
-            </section>
+              </div>
+            </details>
 
             {/* 4. 多场景台词示例 */}
             <section className="rounded-3xl p-6 md:p-7" style={{ background: '#fff', border: '1px solid rgba(8,9,9,.06)' }}>
@@ -1647,7 +1540,7 @@ export default function DetailPage() {
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
                           <span
-                            className="w-7 h-7 rounded-xl grid place-items-center shrink-0"
+                            className="min-w-[44px] min-h-[44px] rounded-xl grid place-items-center shrink-0"
                             style={
                               ach.unlocked
                                 ? { background: '#6a4bd0', color: '#fff' }
@@ -1718,11 +1611,11 @@ export default function DetailPage() {
                     }
                   >
                     <AppIcon name={stickerDownloaded ? 'selected' : 'downland'} size={13} />
-                    {stickerDownloaded ? '已打包 4 张（模拟下载）' : '打包下载（兼容豆包/DeepSeek App）'}
+                    {stickerDownloaded ? '下载功能暂未接入' : '下载表情包'}
                   </button>
                 </div>
                 <p className="text-xs mb-4" style={muted}>
-                  支持 MCP 的客户端会自动调用 <code className="px-1.5 py-0.5 rounded bg-surface text-[11px] text-plum">get_sticker</code> 按心情发图；豆包 / DeepSeek 官方 App 可打包下载后手动发送。
+                    支持 MCP 的客户端会自动调用 <code className="px-1.5 py-0.5 rounded bg-surface text-[11px] text-plum">get_sticker</code> 按心情发图；你常用的 AI 工具也可打包下载后手动发送。
                 </p>
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -1819,7 +1712,7 @@ export default function DetailPage() {
                   className="py-3.5 rounded-2xl font-bold inline-flex items-center justify-center gap-2 transition hover:opacity-90"
                   style={{ background: '#6a4bd0', color: '#fff' }}
                 >
-                  <AppIcon name="chat" size={18} /> 先试聊两句（测试框）
+                  <AppIcon name="chat" size={18} /> 先试聊两句（试聊窗口）
                 </button>
                 <button
                   onClick={() => setShowEmergency(v => !v)}
@@ -1867,7 +1760,7 @@ export default function DetailPage() {
                       复制好了，3 步就能开聊
                     </div>
                     <div className="space-y-1.5">
-                      {['打开你常用的 AI 聊天工具（豆包 / DeepSeek / Chatbox 等）', '粘贴刚才复制的完整人设 Prompt', '发第一句消息就能按当前站位进入剧情'].map((s, i) => (
+                      {['打开你常用的 AI 聊天工具', '粘贴刚才复制的完整人设 Prompt', '发第一句消息就能按当前站位进入剧情'].map((s, i) => (
                         <div key={i} className="flex items-center gap-2.5 text-xs" style={muted}>
                           <span
                             className="w-5 h-5 rounded-full grid place-items-center text-[11px] font-bold"
@@ -1947,20 +1840,22 @@ export default function DetailPage() {
                 <button
                   type="button"
                   onClick={() => setPosterOpen(true)}
-                  className="py-3 rounded-2xl text-sm font-bold inline-flex items-center justify-center gap-2 transition hover:opacity-90"
+                  className="min-h-[44px] py-3 rounded-2xl text-sm font-bold inline-flex items-center justify-center gap-2 transition hover:opacity-90"
                   style={{ background: '#080909', color: '#fff' }}
                 >
                   <AppIcon name="picture" size={15} />
                   生成分享海报
                 </button>
-                <Link
-                  to="/app/holo"
-                  className="py-3 rounded-2xl text-sm font-bold inline-flex items-center justify-center gap-2"
-                  style={{ background: '#f0eefa', color: '#080909' }}
+                <button
+                  type="button"
+                  data-testid="detail-report-button"
+                  onClick={() => setShowReportModal(true)}
+                  className="min-h-[44px] py-3 rounded-2xl text-sm font-bold inline-flex items-center justify-center gap-2 transition hover:opacity-85"
+                  style={{ background: '#faf9fd', color: 'rgba(8,9,9,.65)', border: '1px solid rgba(8,9,9,.08)' }}
                 >
-                  <AppIcon name="gift" size={15} />
-                  拆卡看看
-                </Link>
+                  <AppIcon name="warn" size={15} />
+                  举报角色
+                </button>
               </div>
             </section>
 
@@ -1970,6 +1865,7 @@ export default function DetailPage() {
               </Link>
             </div>
           </div>
+        </div>
         </div>
       </main>
 
@@ -2014,7 +1910,7 @@ export default function DetailPage() {
                 <button
                   type="button"
                   onClick={() => setShowMcpModal(false)}
-                  className="w-9 h-9 rounded-full bg-surface grid place-items-center text-obsidian/60 hover:text-obsidian shrink-0"
+                    className="min-w-[44px] min-h-[44px] rounded-full bg-surface grid place-items-center text-obsidian/60 hover:text-obsidian shrink-0"
                   aria-label="关闭"
                 >
                   <AppIcon name="close_circle" size={18} />
@@ -2031,7 +1927,7 @@ export default function DetailPage() {
                       mcpTab === 'mcp' ? 'bg-obsidian text-white' : 'text-obsidian/60 hover:text-obsidian'
                     }`}
                   >
-                    远程 MCP JSON（Chatbox / Kelivo）
+                    远程 MCP JSON（支持 MCP 的客户端）
                   </button>
                   <button
                     type="button"
@@ -2060,15 +1956,25 @@ export default function DetailPage() {
                 <span className="text-[11px]" style={muted}>
                   工具能力：get_persona_state · save_persona_memory · get_sticker · unlock_achievement
                 </span>
-                <button
-                  type="button"
-                  onClick={copyMcpPayload}
-                  className="px-4 py-2 rounded-full text-xs font-bold inline-flex items-center gap-1.5 text-white transition"
-                  style={{ background: mcpCopied ? '#6a4bd0' : '#080909' }}
-                >
-                  <AppIcon name={mcpCopied ? 'selected' : 'content'} size={13} />
-                  {mcpCopied ? '已复制配置' : '一键复制配置'}
-                </button>
+                <div className="flex flex-wrap gap-2 justify-end">
+                  <button
+                    type="button"
+                    onClick={copyWithMemory}
+                    className="px-4 py-2 rounded-full text-xs font-bold inline-flex items-center gap-1.5 bg-lavender text-plum transition"
+                  >
+                    <AppIcon name={copiedAll ? 'selected' : 'content'} size={13} />
+                    {copiedAll ? '已复制人设' : '复制完整人设'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={copyMcpPayload}
+                    className="px-4 py-2 rounded-full text-xs font-bold inline-flex items-center gap-1.5 text-white transition"
+                    style={{ background: mcpCopied ? '#6a4bd0' : '#080909' }}
+                  >
+                    <AppIcon name={mcpCopied ? 'selected' : 'content'} size={13} />
+                    {mcpCopied ? '已复制配置' : '一键复制配置'}
+                  </button>
+                </div>
               </div>
 
               {/* 平台兼容性说明 */}
@@ -2078,12 +1984,12 @@ export default function DetailPage() {
                     <AppIcon name="selected" size={13} /> 支持 MCP 自主解锁与发表情包
                   </div>
                   <p className="text-[11px] leading-relaxed" style={muted}>
-                    Chatbox、Kelivo、RikkaHub、Cherry Studio、Claude Desktop、自建微信 / QQ Bot。
+                    你常用的 AI 工具、支持 MCP 的客户端，或自建 Bot。
                   </p>
                 </div>
                 <div className="rounded-2xl p-3.5" style={{ background: '#faf9fd', border: '1px solid rgba(8,9,9,.07)' }}>
                   <div className="text-xs font-bold inline-flex items-center gap-1.5 mb-1" style={soft}>
-                    <AppIcon name="warn" size={13} className="text-amber-500" /> 豆包 / DeepSeek 官方手机 App
+                    <AppIcon name="warn" size={13} className="text-amber-500" /> 你常用的 AI 工具
                   </div>
                   <p className="text-[11px] leading-relaxed" style={muted}>
                     官方手机端暂不支持任意自定义远程 MCP；请直接「复制完整人设」+「打包下载表情包」开聊。
@@ -2095,112 +2001,12 @@ export default function DetailPage() {
         )}
       </AnimatePresence>
 
-      {/* 内容举报弹窗 */}
-      <AnimatePresence>
-        {showReportModal && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={() => setShowReportModal(false)}
-            className="fixed inset-0 z-50 bg-black/45 backdrop-blur-sm flex items-center justify-center p-4"
-          >
-            <motion.div
-              initial={{ opacity: 0, scale: 0.96, y: 12 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.96, y: 12 }}
-              onClick={e => e.stopPropagation()}
-              className="w-full max-w-md bg-white rounded-3xl p-6 shadow-2xl border border-black/[0.08] max-h-[90vh] overflow-y-auto"
-            >
-              <div className="flex items-start justify-between gap-4 pb-4 border-b border-black/[0.06]">
-                <div>
-                  <div className="text-[11px] font-bold tracking-widest text-plum">REPORT · 内容举报</div>
-                  <h2 className="text-lg font-black mt-0.5" style={soft}>
-                    举报「{c?.name || '该角色'}」
-                  </h2>
-                  <p className="text-xs mt-1" style={muted}>
-                    举报将由运营在后台核验处理，核实后可能立即下架。
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowReportModal(false)}
-                  className="w-9 h-9 rounded-full bg-surface grid place-items-center text-obsidian/60 hover:text-obsidian shrink-0"
-                  aria-label="关闭"
-                >
-                  <AppIcon name="close_circle" size={18} />
-                </button>
-              </div>
-
-              <div className="mt-4 space-y-2">
-                {REPORT_REASONS.map(r => (
-                  <label
-                    key={r.id}
-                    className="flex items-start gap-2.5 rounded-2xl p-3 cursor-pointer transition"
-                    style={{
-                      background: reportReason === r.id ? '#f6f4fc' : '#faf9fd',
-                      border: `1px solid ${reportReason === r.id ? 'rgba(106,75,208,.35)' : 'rgba(8,9,9,.06)'}`,
-                    }}
-                  >
-                    <input
-                      type="radio"
-                      name="report-reason"
-                      value={r.id}
-                      checked={reportReason === r.id}
-                      onChange={() => setReportReason(r.id)}
-                      className="accent-plum mt-0.5"
-                    />
-                    <span className="min-w-0">
-                      <span className="block text-xs font-bold text-obsidian">{r.label}</span>
-                      <span className="block text-[11px] text-obsidian/50 mt-0.5">{r.desc}</span>
-                    </span>
-                  </label>
-                ))}
-              </div>
-
-              <textarea
-                value={reportDetail}
-                onChange={e => setReportDetail(e.target.value.slice(0, 500))}
-                rows={3}
-                placeholder="补充说明（可选，最多 500 字）"
-                className="mt-3 w-full rounded-2xl bg-surface border border-black/[0.08] px-3.5 py-2.5 text-xs text-obsidian outline-none focus:border-plum/50 placeholder:text-obsidian/35"
-              />
-
-              {reportStatus && (
-                <div
-                  className={`mt-3 rounded-2xl px-3 py-2 text-[11px] font-semibold ${
-                    reportStatus.type === 'success'
-                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/70'
-                      : 'bg-rose-50 text-rose-700 border border-rose-200/70'
-                  }`}
-                >
-                  {reportStatus.text}
-                </div>
-              )}
-
-              <div className="mt-4 flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowReportModal(false)}
-                  className="px-3.5 py-2 rounded-full text-xs font-bold text-obsidian/60 hover:text-obsidian"
-                >
-                  取消
-                </button>
-                <button
-                  type="button"
-                  data-testid="report-submit"
-                  onClick={handleSubmitReport}
-                  className="px-4 py-2 rounded-full text-xs font-bold text-white inline-flex items-center gap-1.5 transition hover:opacity-90"
-                  style={{ background: '#080909' }}
-                >
-                  <AppIcon name="send" size={12} />
-                  提交举报
-                </button>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      <ReportModal
+        open={showReportModal}
+        onClose={() => setShowReportModal(false)}
+        personaId={c.serverId || c.id}
+        personaName={c.name}
+      />
     </div>
   )
 }

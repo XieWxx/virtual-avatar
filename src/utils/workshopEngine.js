@@ -1,5 +1,6 @@
 // 创作工坊动态模板引擎：细化模式流派、原型+语气滤镜、8档关系阶段、8大世界观及舞台细节，
 // 仅需填 5 项即可自动展开约 2000 字完整档案，支持任意模块单项微调。
+import { buildBondReactionSummary, validateBondReactionConsistency } from './bondRules'
 
 export const PERSONA_TYPES = [
   { id: '年下', label: '年下犬系', hint: '礼貌学弟 · 叫姐姐破防 · 委屈求抱' },
@@ -804,6 +805,7 @@ export function buildPersonaPreview(cfg) {
     scenarioHook = '',
     scenarioGoal = '',
     sectionOverrides = {},
+    bondReactions = {},
   } = cfg
 
   const preset = PRESET_BY_TYPE[type] || PRESET_BY_TYPE.年下
@@ -1268,6 +1270,7 @@ export function buildPersonaPreview(cfg) {
     roleBindHeader,
     `\n# 完整人设档案：${effectiveName}（${effectiveStage} · ${effectiveScale} · ${wv.label}）`,
     ...archiveSections.map(sec => `\n## ${sec.title}\n${sec.content}`),
+    `\n## 数值反应摘要（机器可读配置投影）\n${buildBondReactionSummary({ typeLabel: type, bondReactions })}`,
   ].join('\n')
 
   const archiveCharCount = trimCharCount(compiledPrompt)
@@ -1303,6 +1306,8 @@ export function buildPersonaPreview(cfg) {
     stickerMoods,
     archiveSections,
     compiledPrompt,
+    bondReactionSummary: buildBondReactionSummary({ typeLabel: type, bondReactions }),
+    bondReactionWarnings: validateBondReactionConsistency({ typeLabel: type, bondReactions, compiledPrompt }),
     archiveCharCount,
     wordTarget: `约 ${Math.max(1800, Math.round(archiveCharCount / 100) * 100).toLocaleString()} 字`,
   }

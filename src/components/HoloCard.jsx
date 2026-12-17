@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react'
+import React, { useEffect, useId, useRef, useState } from 'react'
 import AppIcon from '../icons/AppIcon'
 
 // 卡池取自 prism-holo-pack（MIT）：11 张 SDF 角色图 + 配色，视觉语言与拆卡页统一。
@@ -104,8 +104,12 @@ const rarityStyle = {
 
 export default function HoloCard({ card, onClick, flippable = true, backData }) {
   const ref = useRef(null)
-  const [tilt, setTilt] = useState({ x:0, y:0, gx:50, gy:50, active:false })
+  const titleId = useId()
+  const facesId = useId()
   const [flipped, setFlipped] = useState(false)
+  const frameRef = useRef(0)
+  const pendingRef = useRef(null)
+  const disabledRef = useRef(false)
   const rs = rarityStyle[card.rarity] || rarityStyle.COMMON
 
   const back = {
@@ -118,16 +122,26 @@ export default function HoloCard({ card, onClick, flippable = true, backData }) 
     taboo: backData?.taboo || card.taboo || '敷衍 / 冷暴力',
   }
 
+  useEffect(() => {
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    disabledRef.current = reduced || !window.matchMedia?.('(pointer: fine)').matches
+    const reset = () => { if (frameRef.current) cancelAnimationFrame(frameRef.current); frameRef.current = 0; pendingRef.current = null; if (ref.current) { ref.current.style.setProperty('--rx', '0deg'); ref.current.style.setProperty('--ry', '0deg'); ref.current.style.setProperty('--mx', '50%'); ref.current.style.setProperty('--my', '50%'); ref.current.classList.remove('is-tilting') } }
+    const onVisibility = () => document.hidden && reset()
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => { document.removeEventListener('visibilitychange', onVisibility); reset() }
+  }, [])
   const onMove = (e) => {
-    if (!ref.current) return
+    if (!ref.current || disabledRef.current) return
     const r = ref.current.getBoundingClientRect()
     const px = (e.clientX - r.left) / r.width
     const py = (e.clientY - r.top) / r.height
-    setTilt({ x:(0.5-py)*10, y:(px-0.5)*12, gx:px*100, gy:py*100, active:true })
+    pendingRef.current = { rx: `${(0.5-py)*10}deg`, ry: `${(px-0.5)*12}deg`, mx: `${px*100}%`, my: `${py*100}%` }
+    if (!frameRef.current) frameRef.current = requestAnimationFrame(() => { const node = ref.current; const next = pendingRef.current; frameRef.current = 0; if (!node || !next) return; node.style.setProperty('--rx', next.rx); node.style.setProperty('--ry', next.ry); node.style.setProperty('--mx', next.mx); node.style.setProperty('--my', next.my); node.classList.add('is-tilting') })
   }
-  const reset = () => setTilt({ x:0, y:0, gx:50, gy:50, active:false })
+  const reset = () => { if (frameRef.current) cancelAnimationFrame(frameRef.current); frameRef.current = 0; pendingRef.current = null; const node = ref.current; if (!node) return; node.style.setProperty('--rx', '0deg'); node.style.setProperty('--ry', '0deg'); node.style.setProperty('--mx', '50%'); node.style.setProperty('--my', '50%'); node.classList.remove('is-tilting') }
 
-  const handleCardClick = () => {
+  const handleCardClick = (e) => {
+    if (e.target.closest('button, a, input, select, textarea')) return
     if (onClick) {
       onClick()
     } else if (flippable) {
@@ -146,51 +160,49 @@ export default function HoloCard({ card, onClick, flippable = true, backData }) 
     ['偏爱', back.stats.sweet],
   ]
 
+  const isCardInteractive = Boolean(onClick || flippable)
+  const handleCardKeyDown = (e) => {
+    if (!isCardInteractive || e.target !== e.currentTarget) return
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault()
+      handleCardClick()
+    }
+  }
+
   return (
-    <div
+    <article
       className="hc-wrap"
-      onClick={handleCardClick}
-      role="button"
-      tabIndex={0}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault()
-          handleCardClick()
-        }
-      }}
+      aria-labelledby={titleId}
     >
+      {flippable && <button type="button" className="hc-flip-btn hc-flip-btn--outside" onClick={handleFlip} aria-label={`${card.name}：切换人设背面`} aria-pressed={flipped} aria-controls={facesId}><AppIcon name="refresh" size={11} /><span>{flipped ? '翻回' : '看人设'}</span></button>}
+      <span className="sr-only" aria-live="polite">{flipped ? '已显示人设背面' : '已显示卡面正面'}</span>
       <div
         ref={ref}
-        className={`hc-card ${tilt.active ? 'is-tilting' : ''}`}
-        onMouseMove={onMove}
-        onMouseLeave={reset}
+        className="hc-card"
+        role={isCardInteractive ? 'button' : undefined}
+        tabIndex={isCardInteractive ? 0 : undefined}
+        aria-label={isCardInteractive ? (onClick ? `打开 ${card.name} 角色详情` : `翻转查看 ${card.name} 人设卡`) : undefined}
+        onClick={handleCardClick}
+        onKeyDown={handleCardKeyDown}
+        onPointerMove={onMove}
+        onPointerLeave={reset}
         style={{
           '--frame':card.frame, '--plaque':card.plaque, '--edge':card.edge,
           '--ink':card.ink, '--win':card.win, '--aura':rs.color,
-          transform:`perspective(1000px) rotateX(${tilt.x}deg) rotateY(${(flipped ? 180 : 0) + tilt.y}deg)`,
+          '--flip-angle': flipped ? '180deg' : '0deg',
+          '--portrait-shift-x': 'calc((var(--mx, 50%) - 50%) * .08)', '--portrait-shift-y': 'calc((var(--my, 50%) - 50%) * .06)',
         }}
       >
         {/* 卡面正面 */}
-        <div className="hc-face hc-face--front" style={{ pointerEvents: flipped ? 'none' : 'auto' }}>
-          {flippable && (
-            <button
-              type="button"
-              className="hc-flip-btn"
-              onClick={handleFlip}
-              aria-label="翻转查看人设"
-              title="翻转查看人设"
-            >
-              <AppIcon name="refresh" size={11} />
-              <span>看人设</span>
-            </button>
-          )}
-          <div className={card.isCustomCover ? 'hc-art hc-art--cover' : 'hc-art'}>
-            <img src={card.image} alt={card.name} draggable="false" />
+        <div id={facesId} className="hc-face hc-face--front" aria-hidden={flipped} inert={flipped || undefined} style={{ pointerEvents: flipped ? 'none' : 'auto' }}>
+          <div className={card.isCustomCover ? 'hc-art hc-art--cover hc-art--portrait' : 'hc-art'}>
+            <img className={card.isCustomCover ? 'hc-art-foreground' : ''} src={card.image} alt={card.name} draggable="false" />
+            {card.isCustomCover && <span className="hc-art-depth" aria-hidden="true" />}
           </div>
-          <div className="hc-holo" style={{ backgroundPosition:`${tilt.gx}% ${tilt.gy}%` }} />
-          <div className="hc-glare" style={{ opacity: 0.25 + (100-tilt.gy)/260 }} />
+          <div className="hc-holo" />
+          <div className="hc-glare" />
           <div className="hc-plaque">
-            <div className="hc-head"><b>{card.name}</b><span>{card.category}</span></div>
+            <div className="hc-head"><b id={titleId}>{card.name}</b><span>{card.category}</span></div>
             <div className="hc-trait">{card.trait}</div>
             <div className="hc-foot">
               <span>{rs.mark} {card.rarity}</span>
@@ -204,6 +216,8 @@ export default function HoloCard({ card, onClick, flippable = true, backData }) 
         {/* 卡面背面（可视化图鉴卡背：缩略图 + 反差双格 + 数值条 + 徽章 + 台词） */}
         <div
           className="hc-face hc-face--back"
+          aria-hidden={!flipped}
+          inert={!flipped || undefined}
           style={{ pointerEvents: flipped ? 'auto' : 'none' }}
           onClick={(e) => { if (!onClick) return; e.stopPropagation(); setFlipped(false); }}
         >
@@ -221,15 +235,6 @@ export default function HoloCard({ card, onClick, flippable = true, backData }) 
                   <div className="hc-back-sub">{back.identity}</div>
                 </div>
               </div>
-              <button
-                type="button"
-                className="hc-flip-btn hc-flip-btn--back"
-                onClick={handleFlip}
-                aria-label="翻回正面"
-              >
-                <AppIcon name="refresh" size={10} />
-                <span>翻回</span>
-              </button>
             </div>
 
             {/* 人前 vs 私下 双格可视化对比 */}
@@ -294,6 +299,6 @@ export default function HoloCard({ card, onClick, flippable = true, backData }) 
           </div>
         </div>
       </div>
-    </div>
+    </article>
   )
 }

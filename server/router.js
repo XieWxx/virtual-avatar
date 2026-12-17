@@ -22,6 +22,7 @@ export const errors = {
   conflict: (message = '资源冲突', details) => new HttpError(409, 'CONFLICT', message, details),
   tooLarge: (message = '请求体超出限额') => new HttpError(413, 'PAYLOAD_TOO_LARGE', message),
   moderation: (message = '机审未通过', details) => new HttpError(422, 'MODERATION_REJECTED', message, details),
+  metricDeviation: (message = '提交的羁绊增量与服务端结算不一致') => new HttpError(422, 'METRIC_DEVIATION', message),
   rateLimited: (message = '请求过于频繁，请稍后再试', details) => new HttpError(429, 'RATE_LIMITED', message, details),
   internal: (message = '服务器内部错误') => new HttpError(500, 'INTERNAL_ERROR', message),
 }

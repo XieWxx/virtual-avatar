@@ -831,7 +831,7 @@ export async function uploadCoverViaApi(file) {
  * @returns {Promise<{ persona:object, shortCode:string, auditStatus:string, offline:boolean }>}
  * @throws {Error} 服务端业务错误（422 机审不通过 / 400 / 429）时抛出带可读原因的错误
  */
-export async function publishPersonaViaApi(persona, { isEdit = false } = {}) {
+export async function publishPersonaViaApi(persona, { isEdit = false, turnstileToken = '' } = {}) {
   const startSnapshot = captureSessionSnapshot()
   const assertCurrentSession = () => {
     if (startSnapshot.pendingLogout || !isSessionSnapshotActive(startSnapshot)) {
@@ -863,6 +863,7 @@ export async function publishPersonaViaApi(persona, { isEdit = false } = {}) {
   }
 
   const payload = {
+    turnstileToken,
     name: persona.name,
     age: Number(persona.age) || 25,
     category: persona.category,
@@ -875,6 +876,7 @@ export async function publishPersonaViaApi(persona, { isEdit = false } = {}) {
     grad: persona.grad || '',
     authorName: persona.authorName || '',
     bondSchema: persona.bondSchema || [],
+    bondReactions: persona.bondReactions || {},
     positions: persona.positions || [],
     personality: persona.personality || {},
     relationship: persona.relationship || {},
@@ -1223,6 +1225,8 @@ export function workshopPreviewToCharacter(cfg, preview, existingId = null) {
         ],
     groupCast,
     scriptBriefing: preview.scriptBriefing,
+    // compiledPrompt 是发布与 MCP 读取的正式字段；保留旧字段仅兼容旧本地草稿。
+    compiledPrompt: preview.compiledPrompt,
     customCompiledPrompt: preview.compiledPrompt,
     callChangeRule: isGroup
       ? groupCast.map(m => `${m.name}固定称呼你「${m.callYou}」（${m.relation}）`).join('；')
@@ -1260,6 +1264,8 @@ export function workshopPreviewToCharacter(cfg, preview, existingId = null) {
             relationshipStage: preview.effectiveStage,
           })
     ).map(normalizeBondMetricItem),
+    bondReactions: cfg.bondReactions || {},
+    bondReactionSummary: Object.entries(cfg.bondReactions || {}).filter(([, r]) => r?.moodTag || Object.keys(r?.deltas || {}).length).map(([k, r]) => `${k} → ${r.moodTag || r.valence || '已配置'}`).join('；'),
     deepProfile: getSec('background') || preview.effectiveRel,
     scenarioGoal:
       preview.playMode === '短期剧本'

@@ -2,8 +2,9 @@ import React from 'react'
 import { Routes, Route, Navigate } from 'react-router-dom'
 import Landing from './pages/Landing'
 import { Home, Chat } from './pages/Main'
-import { Workshop, Mine, Admin, HoloPack } from './pages/More'
-import FooterPage from './footer/FooterPage'
+import { Workshop, Mine, Admin } from './pages/More'
+import { AppFeedbackProvider } from './components/AppFeedbackContext'
+import { AuthProvider } from './components/AuthDialog'
 import DetailPage from './pages/DetailPage'
 import MineBondDetail from './pages/MineBondDetail'
 import MineAchievementDetail from './pages/MineAchievementDetail'
@@ -21,32 +22,14 @@ import { syncAgentStatusFromApi } from './utils/shortCode'
 
 export default function App() {
   // 全量联调：应用挂载及账号切换时拉取后端数据并订阅实时事件。
-  // 全部 Promise 均带 catch，后端不可达时静默回退 localStorage，绝不白屏。
+  // 全部 Promise 均带 catch，后端不可达时通过全局反馈条提示并回退 localStorage，绝不白屏。
   React.useEffect(() => {
     let cancelled = false
     let eventController = null
+    let bootSeq = 0
 
-    const safe = (promise, label) =>
-      Promise.resolve(promise)
-        .catch(err => {
-          if (!cancelled) {
-            console.warn(`[guanwo] ${label} 同步失败，已回退本地模式：`, err?.message || err)
-          }
-        })
-
-    const bootstrap = async () => {
-      await safe(checkBackendHealth(), '健康检查')
-      if (cancelled) return
-      await safe(bootstrapFromApi(), '冷启动引导')
-      if (cancelled) return
-      await Promise.all([
-        safe(syncPersonasFromApi(), '角色列表'),
-        safe(syncAllBondsFromApi(), '羁绊档案'),
-        safe(syncAchievementsFromApi(), '成就图鉴'),
-        safe(syncWorldClockFromApi(), '世界时钟'),
-        safe(syncAgentStatusFromApi(), 'MCP 接入状态'),
-      ])
-    }
+    const safe = (promise) =>
+      Promise.resolve(promise).catch(() => {})
 
     const connectEvents = () => {
       try {
@@ -56,18 +39,33 @@ export default function App() {
       }
       try {
         eventController = subscribeMcpEvents()
-      } catch (err) {
-        console.warn('[guanwo] 实时事件订阅失败：', err?.message || err)
+      } catch {
+        // ignore
       }
     }
 
+    const bootstrap = async () => {
+      const seq = ++bootSeq
+      const health = await checkBackendHealth().catch(() => ({ ok: false }))
+      if (cancelled || seq !== bootSeq) return
+      if (!health?.ok) return
+      connectEvents()
+      await safe(bootstrapFromApi())
+      if (cancelled || seq !== bootSeq) return
+      await Promise.all([
+        safe(syncPersonasFromApi()),
+        safe(syncAllBondsFromApi()),
+        safe(syncAchievementsFromApi()),
+        safe(syncWorldClockFromApi()),
+        safe(syncAgentStatusFromApi()),
+      ])
+    }
+
     bootstrap()
-    connectEvents()
 
     const onSessionChanged = () => {
       if (cancelled) return
       bootstrap()
-      connectEvents()
     }
     window.addEventListener(SESSION_CHANGED_EVENT, onSessionChanged)
 
@@ -83,6 +81,7 @@ export default function App() {
   }, [])
 
   return (
+    <AppFeedbackProvider><AuthProvider>
     <Routes>
       <Route path="/" element={<Landing />} />
       <Route path="/app" element={<Home />} />
@@ -93,10 +92,10 @@ export default function App() {
       <Route path="/app/mine" element={<Mine />} />
       <Route path="/app/mine/bond/:id" element={<MineBondDetail />} />
       <Route path="/app/mine/achievement/:id" element={<MineAchievementDetail />} />
-      <Route path="/app/holo" element={<HoloPack />} />
+      <Route path="/app/holo" element={<Navigate to="/app" replace />} />
       <Route path="/admin" element={<Admin />} />
-      <Route path="/footer-demo" element={<FooterPage />} />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
+    </AuthProvider></AppFeedbackProvider>
   )
 }

@@ -18,7 +18,7 @@ import {
  * 角色「世界时钟」控制条：
  * - 展示此刻状态胶囊（如「在实验室 · 有点忙」「睡着了 · 约 07:40 醒」）
  * - 「时间沉浸」开关（关闭 = 角色永远在线）
- * - 明显标注「原型演示」的时间模拟控件（跳到醒来时间 / 跳到睡前 / 设置模拟时间 / 恢复跟随本机）
+ * - 提供时间设置控件（跳到醒来时间 / 跳到睡前 / 设置时间 / 恢复跟随本机）
  */
 export default function WorldClockControls({ character, className = '' }) {
   const [settings, setSettings] = React.useState(() => getTimeSettings())
@@ -103,7 +103,7 @@ export default function WorldClockControls({ character, className = '' }) {
 
       <span className="inline-flex flex-wrap items-center gap-1.5 sm:ml-auto">
         <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200/70 font-bold text-[10px]">
-          原型演示
+          时间设置
         </span>
         <button type="button" onClick={jumpToWake} className="chip !py-1 !px-2.5 !text-[11px]" data-testid="jump-to-wake">
           跳到醒来时间

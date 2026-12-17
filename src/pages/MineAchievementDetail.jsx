@@ -605,7 +605,7 @@ function AchievementDetailInner({ achievement, character, revision }) {
                     <AppIcon name="link" size={13} /> 尚未检测到外部 Agent 接入
                   </div>
                   <p className="text-[11px] text-obsidian/55 leading-relaxed mt-1.5">
-                    前往「我的他」绑定 MCP 连接器接入外部 Agent 后，在真实对话中等候这一瞬自然发生（原型可在「我的他」模拟 Agent 已连接）。
+                    前往「我的他」绑定 MCP 连接器接入外部 Agent 后，在真实对话中等候这一瞬自然发生。
                   </p>
                   <Link
                     to="/app/mine"

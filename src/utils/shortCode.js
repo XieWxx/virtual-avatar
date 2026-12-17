@@ -1,7 +1,7 @@
-// 角色 6 位短指令 & Agent 接入状态（纯前端 localStorage 原型模拟，无真实后端）
+// 角色 6 位短指令与 Agent 接入状态：本地缓存用于跨页面同步，服务端状态为最终来源。
 //
 // - 短码字符集去掉容易混淆的 0 / O / 1 / I，按角色 id 确定性生成，并持久化到 localStorage 映射表。
-// - 接入状态为全局布尔值（原型里没有真实检测能力，用按钮模拟已连接）。
+// - 接入状态由服务端检测并同步到本地缓存。
 //
 // 后端对接（阶段二）：
 // - syncAgentStatusFromApi() 读取 GET /api/mcp/status 的真实接入状态（客户端名 / 传输协议 / 最近时间）。
@@ -155,7 +155,7 @@ export function parseShortCommand(text) {
   return isValidShortCode(code) ? code : ''
 }
 
-/* ---------------- Agent 接入状态（全局持久化，原型模拟 + 后端真实状态） ---------------- */
+/* ---------------- Agent 接入状态（全局持久化，服务端真实状态） ---------------- */
 
 export function getAgentConnection() {
   const raw = readSessionCache(AGENT_CONNECTION_STORAGE_KEY, captureSessionSnapshot())?.value
@@ -205,7 +205,7 @@ export function resetAgentConnection() {
 
 /**
  * 读取服务端真实 MCP 接入状态（客户端名 / 传输协议 / 最近活跃时间）。
- * 离线时静默跳过，保留本地演示标志。
+ * 离线时静默跳过，保留最近一次服务端同步结果。
  */
 export async function syncAgentStatusFromApi(isLive = () => true) {
   const snap = captureSessionSnapshot()

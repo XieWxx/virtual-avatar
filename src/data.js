@@ -467,7 +467,7 @@ const EXTRA_BY_ID = {
         rarity: 'SECRET',
         unlocked: true,
         unlockedAt: '昨晚 23:42',
-        client: 'Chatbox · MCP',
+        client: '支持 MCP 的客户端',
         condition: '在长期对话中安抚他的不安，让他彻底交出安全感',
         quote: '“以前总是怕被丢下，但刚才你拉住我的那一刻，我突然觉得哪都不想去了。”',
         monologue: '内心独白：原来不用小心翼翼撤回消息，她也会稳稳接住我的。',
@@ -478,7 +478,7 @@ const EXTRA_BY_ID = {
         rarity: 'RARE',
         unlocked: true,
         unlockedAt: '3 天前',
-        client: 'Chatbox · MCP',
+        client: '支持 MCP 的客户端',
         condition: '连续 3 次记住他提过的小事并主动回应',
         quote: '“姐姐，你居然记得我上次说过芋泥只要三分糖……”',
         monologue: '内心独白：她真的有把我放在心上，今晚可以开心得睡不着了。',
@@ -594,7 +594,7 @@ const EXTRA_BY_ID = {
         rarity: 'HOLO',
         unlocked: true,
         unlockedAt: '今天 00:18',
-        client: 'Kelivo · MCP',
+        client: '支持 MCP 的客户端',
         condition: '在剧本《冷战第 3 天》15 轮内让他正面承认在等你',
         quote: '“行了行了，我就是气不过你回他消息那么快……别拿润喉糖逗我了，过来抱一下。”',
         monologue: '内心独白：完了，本来准备了一肚子狠话，她一凑近全忘光了。',
@@ -988,7 +988,7 @@ export const OUTPUT_FORMAT_RULES = [
   '   那你可得抓紧机会。毕竟这种能让你审我的机会，我可不常给——想好从哪一条开始问了吗？',
 ].join('\n')
 
-export function buildCharacterPrompt(c, posIdx = 0, userBond = null, activeMemberName = '') {
+export function buildCharacterPrompt(c, posIdx = 0, userBond = null, activeMemberName = '', locationContext = '') {
   const pos = (c.positions && c.positions[posIdx]) || c.positions?.[0]
   const resolvedBond =
     userBond === false
@@ -1000,6 +1000,7 @@ export function buildCharacterPrompt(c, posIdx = 0, userBond = null, activeMembe
     return [
       c.customCompiledPrompt,
       bondBlock,
+      locationContext,
       pos ? `\n【当前互动站位：${pos.label}】${pos.tone}\n【请直接照此开场白接戏】\n${pos.opening}` : '',
     ]
       .filter(Boolean)
@@ -1016,6 +1017,7 @@ export function buildCharacterPrompt(c, posIdx = 0, userBond = null, activeMembe
     `【角色档案】${c.name}（${c.age}岁 · 成年人）｜${c.identity}`,
     `【玩法与关系】模式：${c.playMode || '长期陪伴'} ｜ 关系阶段：${c.relationshipStage || '已确认'}（${c.relationshipStageNote || c.relationLine}） ｜ 尺度标注：${c.scale || '暧昧'}`,
     bondBlock,
+    locationContext,
     `【初识来历】${c.howMet || c.deepProfile}`,
     `【称呼与切换规则】对用户的称呼：${c.callYou}\n触发规则：${c.callChangeRule || '日常用专属称呼，情绪急切或认真表达时直呼名字'}`,
     `【外貌与感官】${c.appearance}`,
@@ -1061,7 +1063,7 @@ export function buildMcpConfigJson(c) {
   )
 }
 
-// 一行命令：方便粘贴到终端 / 客户端命令行接入（原型模拟命令，无真实后端）
+// 标准命令行接入示例（对应当前账号的远程 MCP 端点与令牌）
 export function buildMcpOneLineCommand(c) {
   const live = getLiveMcpInfo()
   const slug = c.mcpSlug || c.id

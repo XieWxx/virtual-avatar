@@ -207,7 +207,7 @@ export const CHARACTERS = [
         "rarity": "SECRET",
         "unlocked": true,
         "unlockedAt": "昨晚 23:42",
-        "client": "Chatbox · MCP",
+        "client": "支持 MCP 的客户端",
         "condition": "在长期对话中安抚他的不安，让他彻底交出安全感",
         "quote": "“以前总是怕被丢下，但刚才你拉住我的那一刻，我突然觉得哪都不想去了。”",
         "monologue": "内心独白：原来不用小心翼翼撤回消息，她也会稳稳接住我的。"
@@ -218,7 +218,7 @@ export const CHARACTERS = [
         "rarity": "RARE",
         "unlocked": true,
         "unlockedAt": "3 天前",
-        "client": "Chatbox · MCP",
+        "client": "支持 MCP 的客户端",
         "condition": "连续 3 次记住他提过的小事并主动回应",
         "quote": "“姐姐，你居然记得我上次说过芋泥只要三分糖……”",
         "monologue": "内心独白：她真的有把我放在心上，今晚可以开心得睡不着了。"
@@ -874,7 +874,7 @@ export const CHARACTERS = [
         "rarity": "HOLO",
         "unlocked": true,
         "unlockedAt": "今天 00:18",
-        "client": "Kelivo · MCP",
+        "client": "支持 MCP 的客户端",
         "condition": "在剧本《冷战第 3 天》15 轮内让他正面承认在等你",
         "quote": "“行了行了，我就是气不过你回他消息那么快……别拿润喉糖逗我了，过来抱一下。”",
         "monologue": "内心独白：完了，本来准备了一肚子狠话，她一凑近全忘光了。"
@@ -2818,7 +2818,7 @@ export const SQUARE_CARDS = [
           "rarity": "SECRET",
           "unlocked": true,
           "unlockedAt": "昨晚 23:42",
-          "client": "Chatbox · MCP",
+          "client": "支持 MCP 的客户端",
           "condition": "在长期对话中安抚他的不安，让他彻底交出安全感",
           "quote": "“以前总是怕被丢下，但刚才你拉住我的那一刻，我突然觉得哪都不想去了。”",
           "monologue": "内心独白：原来不用小心翼翼撤回消息，她也会稳稳接住我的。"
@@ -2829,7 +2829,7 @@ export const SQUARE_CARDS = [
           "rarity": "RARE",
           "unlocked": true,
           "unlockedAt": "3 天前",
-          "client": "Chatbox · MCP",
+          "client": "支持 MCP 的客户端",
           "condition": "连续 3 次记住他提过的小事并主动回应",
           "quote": "“姐姐，你居然记得我上次说过芋泥只要三分糖……”",
           "monologue": "内心独白：她真的有把我放在心上，今晚可以开心得睡不着了。"
@@ -4172,7 +4172,7 @@ export const SQUARE_CARDS = [
           "rarity": "HOLO",
           "unlocked": true,
           "unlockedAt": "今天 00:18",
-          "client": "Kelivo · MCP",
+          "client": "支持 MCP 的客户端",
           "condition": "在剧本《冷战第 3 天》15 轮内让他正面承认在等你",
           "quote": "“行了行了，我就是气不过你回他消息那么快……别拿润喉糖逗我了，过来抱一下。”",
           "monologue": "内心独白：完了，本来准备了一肚子狠话，她一凑近全忘光了。"

@@ -66,7 +66,10 @@ function makeClient(baseUrl) {
     if (token) init.headers.Authorization = `Bearer ${token}`
     if (body !== undefined) {
       init.headers['Content-Type'] = 'application/json'
-      init.body = JSON.stringify(body)
+      const humanGate = (method === 'POST' && ['/api/auth/register', '/api/personas'].includes(urlPath)) || (method === 'PUT' && /^\/api\/personas\/[^/]+$/.test(urlPath))
+      init.body = JSON.stringify(humanGate && body && typeof body === 'object'
+        ? { turnstileToken: 'XXXX.DUMMY.TOKEN.XXXX', ...body }
+        : body)
     }
     if (raw !== undefined) {
       init.body = raw
@@ -158,20 +161,19 @@ async function test2_accountAndRotate(api) {
   let userKey = ''
   let newToken = ''
   let initialToken = ''
-  let devCode = ''
 
-  await check('POST /api/auth/email-code 返回验证码（mock 模式 devCode）', async () => {
-    const res = await api.post('/api/auth/email-code', { email, purpose: 'register' })
-    assert.equal(res.status, 200, `期望 200，实际 ${res.status}：${res.text}`)
-    assert.ok(res.body.devCode, 'mock 模式应返回 devCode')
-    assert.equal(res.body.cooldownSeconds, 60)
-    devCode = res.body.devCode
+  await check('注册缺少人机验证令牌时拒绝', async () => {
+    const res = await api.post('/api/auth/register', { email, password: 'VerifyPass!2026', turnstileToken: '' })
+    assert.equal(res.status, 400, res.text)
   })
 
-  await check('POST /api/auth/register 创建账号并下发 sessionToken 与 MCP Token', async () => {
+  await check('注册无效人机验证令牌时拒绝', async () => {
+    const res = await api.post('/api/auth/register', { email, password: 'VerifyPass!2026', turnstileToken: 'invalid' })
+    assert.equal(res.status, 400, res.text)
+  })
+  await check('POST /api/auth/register 无验证码直接创建账号并下发 sessionToken 与 MCP Token', async () => {
     const res = await api.post('/api/auth/register', {
       email,
-      code: devCode,
       password: 'VerifyPass!2026',
       nickname: '验收用户',
     })
@@ -234,11 +236,8 @@ async function test3_moderationAndShortCode(api) {
   section('3. 机审拦截、发布审核与短码闭环')
 
   const email = `pub_${Date.now()}@guanwo.test`
-  const codeRes = await api.post('/api/auth/email-code', { email, purpose: 'register' })
-  assert.equal(codeRes.status, 200, `获取验证码失败：${codeRes.text}`)
   const reg = await api.post('/api/auth/register', {
     email,
-    code: codeRes.body.devCode,
     password: 'VerifyPass!2026',
     nickname: '投稿验收',
   })
@@ -280,6 +279,11 @@ async function test3_moderationAndShortCode(api) {
       typeLabel: '年下黏人',
       identity: '建筑系学弟 · 便利店等你下班',
       catch: '“你别走，我听话。”',
+      bondReactions: {
+        keywords: {
+          验收词: { deltas: { love: 7 }, note: '关键词配置应在服务端结算' },
+        },
+      },
     }, { token })
     assert.equal(res.status, 201, `期望 201，实际 ${res.status}：${res.text}`)
     const code = res.body.shortCode
@@ -316,6 +320,20 @@ async function test3_moderationAndShortCode(api) {
 
     const lookup = await api.get(`/api/short-codes/${pendingCode}`)
     assert.equal(lookup.status, 200, `期望 200，实际 ${lookup.status}`)
+  })
+
+  await check('Workshop 发布的关键词配置在服务端读取与 silent-turn 结算中生效', async () => {
+    const detail = await api.get(`/api/personas/${pendingId}`, { token })
+    assert.equal(detail.status, 200, `读取发布角色失败：${detail.text}`)
+    assert.equal(detail.body.persona?.bondReactions?.keywords?.验收词?.deltas?.love, 7)
+
+    const before = await api.get(`/api/bonds/${pendingId}`, { token })
+    assert.equal(before.status, 200, `读取发布角色羁绊失败：${before.text}`)
+    const beforeLove = before.body.bond.metrics.love
+    const settled = await api.post(`/api/bonds/${pendingId}/silent-turn`, { userText: '普通闲聊，验收词' }, { token })
+    assert.equal(settled.status, 200, `关键词结算失败：${settled.text}`)
+    assert.equal(settled.body.bond.metrics.love, Math.min(100, beforeLove + 7), '服务端应按发布关键词配置增加 love')
+    assert.equal(settled.body.bond.eventLogs[0]?.note, '关键词配置应在服务端结算')
   })
 
   await check('短码含 0/O/1/I 返回 400 INVALID_SHORT_CODE', async () => {
@@ -373,10 +391,8 @@ async function test4_bondAndMemoryIsolation(api) {
   // --- 记忆隔离 ---
   const emailA = `mem_a_${Date.now()}@guanwo.test`
   const emailB = `mem_b_${Date.now()}@guanwo.test`
-  const codeA = (await api.post('/api/auth/email-code', { email: emailA, purpose: 'register' })).body.devCode
-  const tokenA = (await api.post('/api/auth/register', { email: emailA, code: codeA, password: 'VerifyPass!2026' })).body.sessionToken
-  const codeB = (await api.post('/api/auth/email-code', { email: emailB, purpose: 'register' })).body.devCode
-  const tokenB = (await api.post('/api/auth/register', { email: emailB, code: codeB, password: 'VerifyPass!2026' })).body.sessionToken
+  const tokenA = (await api.post('/api/auth/register', { email: emailA, password: 'VerifyPass!2026' })).body.sessionToken
+  const tokenB = (await api.post('/api/auth/register', { email: emailB, password: 'VerifyPass!2026' })).body.sessionToken
 
   await check('用户 A 写入的记忆对用户 B 不可见', async () => {
     const write = await api.post('/api/memories/c1', { content: 'SECRET_MEMORY_DO_NOT_LEAK' }, { token: tokenA })
@@ -495,14 +511,35 @@ async function test5_mcp(api) {
       jsonrpc: '2.0', id: 6, method: 'tools/call',
       params: {
         name: 'update_bond_metrics',
-        arguments: { persona_id: 'c1', deltas: { intimacy: 3 }, mood_tag: '眼尾微弯', event_summary: '验收测试静默升温' },
+        arguments: { persona_id: 'c1', deltas: { intimacy: 5 }, mood_tag: '眼尾微弯', event_summary: '验收测试静默升温', event_type: 'comfort' },
       },
     }, { token: DEMO_TOKEN, headers: { 'Mcp-Session-Id': sessionId } })
     assert.equal(res.status, 200)
     assert.notEqual(res.body.result?.isError, true, `工具不应报错：${res.text}`)
     const payload = res.body.result.structuredContent
-    assert.equal(payload.appliedDeltas.intimacy, 3)
+    assert.equal(payload.appliedDeltas.intimacy, 5)
     assert.ok(payload.metrics.intimacy >= 0 && payload.metrics.intimacy <= 100)
+    assert.equal(payload.moodTag, '心软沦陷 · 主动贴近', '响应 moodTag 必须是实际落库的服务端反应')
+  })
+
+  await check('update_bond_metrics 非法 event_type 明确拒绝', async () => {
+    const res = await api.post(url, {
+      jsonrpc: '2.0', id: 6.2, method: 'tools/call',
+      params: { name: 'update_bond_metrics', arguments: { persona_id: 'c1', deltas: { intimacy: 1 }, mood_tag: '测试', event_summary: '非法事件测试', event_type: 'not_a_real_event' } },
+    }, { token: DEMO_TOKEN, headers: { 'Mcp-Session-Id': sessionId } })
+    assert.equal(res.status, 200)
+    assert.equal(res.body.result?.isError, true)
+    assert.match(res.body.result.content?.[0]?.text || '', /event_type 无效/)
+  })
+
+  await check('update_bond_metrics 旧版无语义直写返回迁移错误', async () => {
+    const res = await api.post(url, {
+      jsonrpc: '2.0', id: 6.5, method: 'tools/call',
+      params: { name: 'update_bond_metrics', arguments: { persona_id: 'c1', deltas: { intimacy: 3 }, mood_tag: '旧版', event_summary: '旧版直写' } },
+    }, { token: DEMO_TOKEN, headers: { 'Mcp-Session-Id': sessionId } })
+    assert.equal(res.status, 200)
+    assert.equal(res.body.result?.isError, true)
+    assert.match(res.body.result.content?.[0]?.text || '', /旧版直写调用已停用/)
   })
 
   await check('update_bond_metrics 单次增量 99 被拒绝', async () => {
@@ -582,6 +619,7 @@ async function test5_mcp(api) {
     const contents = res.body.result.contents
     assert.ok(contents && contents[0].text, '应返回 Markdown 文本')
     assert.ok(contents[0].text.includes('沈砚'), '应包含角色名')
+    assert.ok(contents[0].text.includes('## 编译后系统指令'), 'MCP resource 必须可见正式 compiledPrompt')
     assert.ok(!contents[0].text.includes('SECRET_MEMORY_DO_NOT_LEAK'), '资源不得包含私人记忆')
   })
 
@@ -667,8 +705,7 @@ async function test7_reportAndTakedown(api) {
   section('7. 举报与管理员下架验证')
 
   const email = `rep_${Date.now()}@guanwo.test`
-  const code = (await api.post('/api/auth/email-code', { email, purpose: 'register' })).body.devCode
-  const reg = await api.post('/api/auth/register', { email, code, password: 'VerifyPass!2026' })
+  const reg = await api.post('/api/auth/register', { email, password: 'VerifyPass!2026' })
   const token = reg.body.sessionToken
 
   let reportId = ''
@@ -793,8 +830,7 @@ async function test8_regressions(api) {
 
   await check('GET /api/personas/:id 返回 likedByMe / savedByMe 且 PUT 可清除 isCustomCover', async () => {
     const email = `reg_${Date.now()}@guanwo.test`
-    const code = (await api.post('/api/auth/email-code', { email, purpose: 'register' })).body.devCode
-    const reg = await api.post('/api/auth/register', { email, code, password: 'VerifyPass!2026', nickname: '回归测试' })
+    const reg = await api.post('/api/auth/register', { email, password: 'VerifyPass!2026', nickname: '回归测试' })
     assert.equal(reg.status, 201)
     const tok = reg.body.sessionToken
 
@@ -851,11 +887,10 @@ async function test8_regressions(api) {
     }
 
     const regEmail = `reg_${email}`
-    const regCode = await sendCode(regEmail, 'register')
-    await checkLock('/api/auth/register', { email: regEmail, password }, regCode)
+    const directRegister = await api.post('/api/auth/register', { email: regEmail, password }, opts)
+    assert.equal(directRegister.status, 201, `注册不应要求验证码：${directRegister.text}`)
 
-    const code = await sendCode(email, 'register')
-    const reg = await api.post('/api/auth/register', { email, code, password }, opts)
+    const reg = await api.post('/api/auth/register', { email, password }, opts)
     assert.equal(reg.status, 201)
     const loginCode = await sendCode(email, 'login')
     const repeat = await api.post('/api/auth/email-code', { email, purpose: 'login' }, opts)
@@ -1020,6 +1055,7 @@ async function main() {
     logRequests: false,
     allowDemoFallback: true,
     adminKey: ADMIN_KEY,
+    turnstileVerifier: async token => token === 'XXXX.DUMMY.TOKEN.XXXX',
   })
 
   const app = createApp({ config: cfg })

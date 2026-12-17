@@ -1,6 +1,6 @@
-// 用户专属关系属性引擎（服务端副本）
+// 用户专属关系属性引擎
 //
-// 与 src/utils/userBonds.js 严格对齐：目录常量、维度预设、静默对话的关键词增量规则
+// 事件分类与反应解析来自前后端共用的纯规则模块，避免规则漂移。
 // 与群像成员嫉妒联动逻辑，均由只读切片逐字提取自前端实现（生成过程不修改 src/），
 // 因此服务端算出的 metrics / memberMetrics / moodTag 与前端本地引擎完全一致。
 //
@@ -144,6 +144,14 @@ export const BOND_METRIC_CATALOG = [
 ]
 
 const CATALOG_MAP = Object.fromEntries(BOND_METRIC_CATALOG.map(m => [m.key, m]))
+
+import { BOND_EVENT_RULES, BOND_DEFAULT_REACTIONS, BOND_TYPE_PRESETS, classifyBondEvent, getBondReaction, buildBondReactionSummary, validateBondReactionConsistency } from '../../src/utils/bondRules.js'
+export { classifyBondEvent, getBondReaction, buildBondReactionSummary, validateBondReactionConsistency }
+
+export const BOND_EVENT_TYPES = BOND_EVENT_RULES
+
+export const DEFAULT_BOND_REACTIONS = BOND_DEFAULT_REACTIONS
+export const TYPE_PRESETS = BOND_TYPE_PRESETS
 
 function clamp100(v) {
   const n = Number(v)
@@ -459,7 +467,8 @@ export function getEffectiveBondSchema(character) {
 function buildInitialMemberValues(schema, member, idx) {
   const base = {}
   const seed = `${member?.name || ''}${member?.relation || ''}${member?.tag || ''}`
-  schema.forEach(m => {
+  const items = allMetricKeys(schema).map(key => schema.find(m => m.key === key) || normalizeBondMetricItem({ key, initialValue: 0 }))
+  items.forEach(m => {
     let val = m.initialValue
     // 让群像成员在初始开局就自然呈现轻微差异（比如死对头恨意略高，年下醋意略高）
     if (m.key === 'hate' && (seed.includes('死对头') || seed.includes('拆台'))) val = clamp100(val + 26)
@@ -472,6 +481,10 @@ function buildInitialMemberValues(schema, member, idx) {
   return base
 }
 
+function allMetricKeys(schema = []) {
+  return [...new Set([...BOND_METRIC_CATALOG.map(m => m.key), ...schema.map(m => m.key)])]
+}
+
 /**
  * 静默对话增量计算（与 src/utils/userBonds.js 的 applySilentMcpTurn 内部逻辑逐字一致）。
  * @param {object} input
@@ -481,80 +494,19 @@ function buildInitialMemberValues(schema, member, idx) {
  * @param {string} input.userText 用户这一轮说的话
  * @param {string} input.memberName 点名的群像成员（可选）
  */
-export function computeSilentTurn({ character, schema, current, userText = '', memberName = '' }) {
+export function computeSilentTurn({ character, schema, current, userText = '', memberName = '', eventType = '' }) {
   const text = String(userText || '').trim()
   const enabledKeys = new Set(schema.map(m => m.key))
   const deltas = {}
   const addDelta = (key, delta) => {
-    if (!enabledKeys.has(key) || !delta) return
+    if (!delta) return
     deltas[key] = (deltas[key] || 0) + delta
   }
-
-  let moodTag = current.moodTag || '情绪牵动'
-  let reason = '日常互动沉淀，外部 MCP 已静默微调专属档案'
-
-  if (/别人|另一个|他好帅|朋友送|约我|加微信|聊天/.test(text)) {
-    addDelta('jealousy', 14)
-    addDelta('possessiveness', 6)
-    addDelta('control', 4)
-    addDelta('intimacy', -1)
-    moodTag = '暗自吃醋 · 领地警戒'
-    reason = '提及他人触发醋意与排他警戒'
-  } else if (/抱|想你|亲|乖|心疼|靠过来|哄/.test(text)) {
-    addDelta('love', 6)
-    addDelta('intimacy', 5)
-    addDelta('trust', 4)
-    addDelta('obedience', 6)
-    addDelta('jealousy', -8)
-    addDelta('hate', -6)
-    addDelta('desire', 5)
-    addDelta('marriage', 4)
-    moodTag = '心软沦陷 · 主动贴近'
-    reason = '温柔安抚与亲密示好，爱意与亲密度上升'
-  } else if (/嘴硬|管教|听话|跪下|闭嘴|不准|命令/.test(text)) {
-    addDelta('obedience', 7)
-    addDelta('control', -4)
-    addDelta('intimacy', 3)
-    addDelta('desire', 6)
-    addDelta('hate', 2)
-    moodTag = '嘴硬挑眉 · 反差顺从'
-    reason = '触发「管教/拉扯」互动，顺从度与张力波动'
-  } else if (/委屈|难过|哭|累|生病|发烧/.test(text)) {
-    addDelta('trust', 7)
-    addDelta('love', 6)
-    addDelta('intimacy', 5)
-    addDelta('hate', -8)
-    addDelta('marriage', 5)
-    moodTag = '心疼兜底 · 护短开启'
-    reason = '向角色袒露真实脆弱，信任与心疼偏爱加深'
-  } else if (/结婚|以后|余生|一直|一起住|未来/.test(text)) {
-    addDelta('marriage', 10)
-    addDelta('love', 5)
-    addDelta('trust', 5)
-    addDelta('intimacy', 4)
-    moodTag = '认真动念 · 规划未来'
-    reason = '触及长期承诺话题，婚姻意愿与信任升高'
-  } else if (/讨厌|滚|分手|算了|别管我/.test(text)) {
-    addDelta('hate', 9)
-    addDelta('intimacy', -4)
-    addDelta('jealousy', 6)
-    addDelta('possessiveness', 5)
-    moodTag = '憋屈刺痛 · 死撑拉锯'
-    reason = '刺痛或推开角色，恨意/防备与不甘升起'
-  } else {
-    addDelta('intimacy', 2)
-    addDelta('love', 2)
-    addDelta('trust', 1)
-    moodTag = '自然推进 · 静默同步'
-    reason = '日常自然对话，关系稳定累积'
-  }
-
-  // 若启用了自定义属性且尚未有变化，轻微同步波动
-  schema.forEach(m => {
-    if (m.isCustom && !(m.key in deltas)) {
-      addDelta(m.key, text.length > 8 ? 2 : 1)
-    }
-  })
+  const resolvedEventType = classifyBondEvent(text, eventType)
+  const reaction = getBondReaction(character, resolvedEventType, text)
+  Object.entries(reaction.deltas || {}).forEach(([key, delta]) => addDelta(key, Number(delta)))
+  const moodTag = reaction.moodTag || current.moodTag || '情绪牵动'
+  const reason = reaction.note || BOND_EVENT_TYPES[resolvedEventType]?.reason || '日常闲聊不改变羁绊数值'
 
   // 如果当前是群像且指定（或点名）了特定成员，只重点更新该成员，其余成员轻微联动醋意
   const isGroup = Array.isArray(character.groupCast) && character.groupCast.length > 0
@@ -565,11 +517,18 @@ export function computeSilentTurn({ character, schema, current, userText = '', m
   }
 
   const nextMetrics = { ...current.metrics }
+  allMetricKeys(schema).forEach(key => { if (!(key in nextMetrics)) nextMetrics[key] = 0 })
   Object.entries(deltas).forEach(([k, d]) => {
     nextMetrics[k] = clamp100((nextMetrics[k] ?? 50) + d)
   })
 
   const nextMemberMetrics = { ...current.memberMetrics }
+  if (isGroup) {
+    character.groupCast.forEach(member => {
+      if (!nextMemberMetrics[member.name]) nextMemberMetrics[member.name] = {}
+      allMetricKeys(schema).forEach(key => { if (!(key in nextMemberMetrics[member.name])) nextMemberMetrics[member.name][key] = 0 })
+    })
+  }
   if (isGroup && targetMember && nextMemberMetrics[targetMember]) {
     const updatedM = { ...nextMemberMetrics[targetMember] }
     Object.entries(deltas).forEach(([k, d]) => {
@@ -590,14 +549,17 @@ export function computeSilentTurn({ character, schema, current, userText = '', m
   }
 
 
-  return { deltas, moodTag, reason, nextMetrics, nextMemberMetrics, targetMember: isGroup ? targetMember : '' }
+  return { eventType: resolvedEventType, deltas, moodTag, reason, nextMetrics, nextMemberMetrics, targetMember: isGroup ? targetMember : '' }
 }
 
 /** 服务端创建初始羁绊档案（对齐前端 createInitialBondRecord，userId 由服务端决定） */
 export function createInitialBondRecord(character, userId, nowIso = new Date().toISOString()) {
   const schema = getEffectiveBondSchema(character)
   const metrics = {}
-  schema.forEach(m => { metrics[m.key] = m.initialValue })
+  allMetricKeys(schema).forEach(key => {
+    const enabled = schema.find(m => m.key === key)
+    metrics[key] = enabled ? enabled.initialValue : 0
+  })
   const memberMetrics = {}
   if (Array.isArray(character.groupCast) && character.groupCast.length > 0) {
     character.groupCast.forEach((member, idx) => {

@@ -2,7 +2,7 @@ import React from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { motion } from 'framer-motion'
 import { AppShell, PageHead, CharAvatar, SectionTitle, SearchBar } from '../components'
-import { CHARACTERS, CATEGORIES, PLAY_MODES } from '../data'
+import { CHARACTERS, CATEGORIES, PLAY_MODES, buildCharacterPrompt } from '../data'
 import {
   getPublishedPersonas,
   findCharacterById,
@@ -32,13 +32,18 @@ import { HOLO_CARDS } from '../components/HoloCard'
 import { CHAR_ART_MAP } from '../utils/characterArt'
 import FormattedChatContent from '../components/FormattedChatContent'
 import WorldClockControls from '../components/WorldClockControls'
+import LocationContextControls from '../components/LocationContextControls'
+import { formatLocationContext, getLocationContext } from '../utils/locationWeather'
 import AgentAccessCard from '../components/AgentAccessCard'
 import AppIcon from '../icons/AppIcon'
+import { loadByokConfig, validateByokConfig, streamByokChat } from '../utils/byokClient'
+import ByokConfigCard from '../components/ByokConfigCard'
+import { notify } from '../components/AppFeedbackContext'
+import { useRequireAuth } from '../components/AuthDialog'
+import ReportModal from '../components/ReportModal'
 import {
   WORLD_CLOCK_EVENT,
   addInboxMessage,
-  buildWakeGreeting,
-  buildWakeUpReply,
   clearInbox,
   getEffectiveNow,
   getInbox,
@@ -201,10 +206,16 @@ export function Home() {
   const [mode, setMode] = React.useState('全部模式')
   const [sort, setSort] = React.useState('热度')
   const [q, setQ] = React.useState('')
+  const [debouncedQuery, setDebouncedQuery] = React.useState('')
+  const [filterOpen, setFilterOpen] = React.useState(false)
   const [publishedPersonas, setPublishedPersonas] = React.useState(() => getPublishedPersonas())
   const [apiPersonas, setApiPersonas] = React.useState(() => getApiPersonaItems())
   const nav = useNavigate()
-  const kw = q.trim().toLowerCase()
+  const kw = debouncedQuery.trim().toLowerCase()
+  React.useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedQuery(q), 200)
+    return () => window.clearTimeout(timer)
+  }, [q])
 
   // 挂载时拉取服务端角色列表（含最新计数、审核通过投稿）
   React.useEffect(() => {
@@ -364,9 +375,10 @@ export function Home() {
     return ratioWeight + bodyWeight
   }, [])
 
+  const filterCount = (tab === 'official' ? mode !== '全部模式' : sort !== '热度') ? 1 : 0
   return (
     <AppShell>
-      <div className="pt-6 md:pt-8">
+      <div className="pt-6 md:pt-8 [&_button]:min-h-[44px]">
         {/* 顶部标题 + 发现分段切换 */}
         <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-4">
           <div>
@@ -399,19 +411,24 @@ export function Home() {
                 广场投稿
               </button>
             </div>
-            <Link to="/app/holo" className="btn-ghost px-4 py-2.5 text-xs md:text-sm inline-flex items-center gap-1.5">
-              <AppIcon name="gift" size={15} />拆一包惊喜
-            </Link>
           </div>
         </div>
 
         {/* 统一搜索栏 */}
-        <div className="mt-4">
+        <div className="mt-4 flex items-center gap-2">
           <SearchBar
             value={q}
             onChange={setQ}
             placeholder={tab === 'official' ? '搜索角色名、模式、关系、台词、标签…' : '搜索投稿角色名、关系、台词、稀有度…'}
           />
+          <button type="button" className="min-w-[72px] min-h-[44px] rounded-xl border border-black/[0.08] bg-white px-3 text-sm font-bold" aria-expanded={filterOpen} aria-controls="home-filters" onClick={() => setFilterOpen(v => !v)}>
+            筛选{filterCount ? ` · ${filterCount}` : ''}
+          </button>
+        </div>
+
+        <div id="home-filters" hidden={!filterOpen} className="mt-2 rounded-2xl bg-white border border-black/[0.06] p-3 flex flex-wrap items-center gap-2" role="region" aria-label="筛选条件">
+          {tab === 'official' ? PLAY_MODES.map(m => <button type="button" key={m} className={`chip ${mode === m ? 'active' : ''}`} onClick={() => setMode(m)}>{m}</button>) : ['热度', '最新'].map(s => <button type="button" key={s} className={`chip ${sort === s ? 'active' : ''}`} onClick={() => setSort(s)}>{s}</button>)}
+          <button type="button" className="chip" onClick={() => { setMode('全部模式'); setSort('热度') }}>重置</button>
         </div>
 
         {/* 小红书式单行分类频道 + 模式/排序切换 */}
@@ -468,25 +485,6 @@ export function Home() {
               </div>
             )}
 
-            {/* 惊喜拆包横幅 */}
-            <Link
-              to="/app/holo"
-              className="block mt-7 rounded-3xl p-5 md:p-7 relative overflow-hidden card-hover border border-black/[0.06]"
-              style={{ background: 'linear-gradient(135deg, #ffffff 0%, #e9e6f7 100%)' }}
-            >
-              <div className="absolute -right-10 -top-10 w-56 h-56 rounded-full blur-3xl opacity-45" style={{ background: '#c9beff' }} />
-              <div className="relative flex items-center gap-4 md:gap-5">
-                <div className="w-14 h-14 md:w-16 md:h-16 rounded-2xl grid place-items-center floaty bg-obsidian text-white shrink-0">
-                  <AppIcon name="gift" size={26} />
-                </div>
-                <div className="flex-1 min-w-0">
-                  <h3 className="font-bold text-base md:text-lg text-obsidian">今天不知道聊谁？来撕一包惊喜</h3>
-                  <p className="text-obsidian/55 text-xs md:text-sm mt-1">暗场铝箔、控向撕包、3D 全息翻牌——让手气决定今晚的陪伴。</p>
-                </div>
-                <AppIcon name="right" className="hidden sm:block text-plum" size={20} />
-              </div>
-            </Link>
-
             {/* 本周受欢迎 / 今日新设定 */}
             <div className="grid md:grid-cols-2 gap-4 md:gap-5 mt-7">
               <div className="bg-white rounded-3xl p-5 md:p-6 border border-black/[0.06]">
@@ -532,9 +530,6 @@ export function Home() {
               <Link to="/app/workshop" className="btn-primary px-6 py-3 text-sm inline-flex items-center gap-2">
                 <AppIcon name="edit" size={15} />投稿我的角色
               </Link>
-              <Link to="/app/holo" className="btn-ghost px-6 py-3 text-sm inline-flex items-center gap-2">
-                <AppIcon name="gift" size={15} />去拆一包
-              </Link>
             </div>
           </>
         )}
@@ -548,6 +543,7 @@ function useCardReactions(card) {
   const [liked, setLiked] = React.useState(Boolean(card.likedByMe))
   const [saved, setSaved] = React.useState(Boolean(card.savedByMe))
   const [pending, setPending] = React.useState(false)
+  const requireAuth = useRequireAuth()
   const pendingRef = React.useRef(false)
 
   React.useEffect(() => {
@@ -558,15 +554,21 @@ function useCardReactions(card) {
   const toggle = async (event, action) => {
     event.stopPropagation()
     if (pendingRef.current) return
+    const run = async () => {
     pendingRef.current = true
     setPending(true)
     try {
       const active = action === 'like' ? !liked : !saved
       await reactPersonaViaApi(id, action, active, card)
+      notify({ kind: 'success', message: '已同步到账号' })
+    } catch (err) {
+      notify({ kind: 'error', message: err?.message || '失败，未保存' })
     } finally {
       pendingRef.current = false
       setPending(false)
     }
+    }
+    requireAuth({ actionLabel: action === 'like' ? '点赞' : '收藏', resume: run, contextKey: `persona:${id}` })
   }
   return { liked, saved, pending, handleLike: e => toggle(e, 'like'), handleSave: e => toggle(e, 'save') }
 }
@@ -637,7 +639,7 @@ function CharacterCard({ c, idx = 0 }) {
                 e.stopPropagation()
                 setFlipped(true)
               }}
-              className="absolute top-2.5 right-2.5 z-20 px-2 h-6 rounded-full inline-flex items-center gap-1 text-[10px] font-bold bg-black/45 text-white backdrop-blur-md hover:bg-obsidian transition"
+              className="absolute top-2.5 right-2.5 z-20 min-w-[44px] min-h-[44px] px-2 rounded-full inline-flex items-center justify-center gap-1 text-[10px] font-bold bg-black/45 text-white backdrop-blur-md hover:bg-obsidian transition"
               aria-label="翻转查看人设"
             >
               <AppIcon name="refresh" size={10} />
@@ -831,6 +833,7 @@ function CharacterCard({ c, idx = 0 }) {
 
 function SquareNoteCard({ card, idx, onOpen }) {
   const [flipped, setFlipped] = React.useState(false)
+  const [reportOpen, setReportOpen] = React.useState(false)
   const { liked, pending, handleLike, saved, handleSave } = useCardReactions(card)
   const aspectClass = SQUARE_COVER_ASPECTS[idx % SQUARE_COVER_ASPECTS.length]
   const author = SQUARE_AUTHORS[idx % SQUARE_AUTHORS.length]
@@ -854,13 +857,13 @@ function SquareNoteCard({ card, idx, onOpen }) {
           }`}
           style={{ backfaceVisibility: 'hidden', WebkitBackfaceVisibility: 'hidden' }}
         >
-          <div className={`relative w-full ${aspectClass} overflow-hidden`} style={{ background: card.win }}>
+          <div className={`relative w-full ${aspectClass} overflow-hidden ${card.isCustomCover ? 'portrait-note-art' : ''}`} style={{ background: card.win }}>
             <img
               src={card.image}
               alt={card.name}
               className={
                 card.isCustomCover
-                  ? 'relative z-10 w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.04]'
+                  ? 'portrait-note-foreground relative z-10 w-full h-full object-contain transition-transform duration-500 group-hover:scale-[1.06]'
                   : 'relative z-10 w-full h-full object-contain p-4 drop-shadow-[0_14px_24px_rgba(0,0,0,0.4)] transition-transform duration-500 group-hover:scale-[1.05]'
               }
               draggable={false}
@@ -932,7 +935,7 @@ function SquareNoteCard({ card, idx, onOpen }) {
                   type="button"
                   disabled={pending}
                   onClick={handleSave}
-                  className={`transition ${saved ? 'text-plum' : 'text-obsidian/40 hover:text-obsidian'}`}
+                  className={`min-w-[44px] min-h-[44px] grid place-items-center transition ${saved ? 'text-plum' : 'text-obsidian/40 hover:text-obsidian'}`}
                   aria-label="收藏"
                 >
                   <AppIcon name="collection" size={13} />
@@ -941,7 +944,7 @@ function SquareNoteCard({ card, idx, onOpen }) {
                   type="button"
                   disabled={pending}
                   onClick={handleLike}
-                  className={`inline-flex items-center gap-0.5 text-[11px] font-semibold transition ${
+                  className={`min-w-[44px] min-h-[44px] inline-flex items-center justify-center gap-0.5 text-[11px] font-semibold transition ${
                     liked ? 'text-plum' : 'text-obsidian/50 hover:text-obsidian'
                   }`}
                   aria-label="点赞"
@@ -949,6 +952,7 @@ function SquareNoteCard({ card, idx, onOpen }) {
                   <AppIcon name="good" size={13} />
                   <span>{card.likes}</span>
                 </button>
+                <button type="button" className="min-w-[44px] min-h-[44px] grid place-items-center text-obsidian/35 hover:text-rose-600" aria-label="举报该角色" onClick={e => { e.stopPropagation(); setReportOpen(true) }}><AppIcon name="warn" size={14} /></button>
               </div>
             </div>
           </div>
@@ -986,7 +990,7 @@ function SquareNoteCard({ card, idx, onOpen }) {
               <button
                 type="button"
                 onClick={() => setFlipped(false)}
-                className="px-2 py-1 rounded-full inline-flex items-center gap-1 text-[10px] font-bold bg-surface text-obsidian/70 hover:text-obsidian shrink-0"
+                className="min-w-[44px] min-h-[44px] px-2 py-1 rounded-full inline-flex items-center justify-center gap-1 text-[10px] font-bold bg-surface text-obsidian/70 hover:text-obsidian shrink-0"
               >
                 <AppIcon name="refresh" size={10} /> 翻回
               </button>
@@ -1033,6 +1037,7 @@ function SquareNoteCard({ card, idx, onOpen }) {
           </button>
         </div>
       </div>
+      <ReportModal open={reportOpen} onClose={() => setReportOpen(false)} personaId={card.serverId || card.charId || card.id} personaName={card.name} />
     </div>
   )
 }
@@ -1088,7 +1093,7 @@ function RankList({ byNew, apiItems }) {
   )
 }
 
-/* ---------------- 测试聊天框（前端假对话演示） ---------------- */
+/* ---------------- BYOK 真实试聊 ---------------- */
 const CHAT_PERSONA_STORAGE_KEYS = [
   SESSION_TOKEN_KEY, PENDING_LOGOUT_KEY, USER_INFO_KEY, PERSONA_DELETION_LEDGER_KEY,
   API_PERSONAS_CACHE_KEY, API_PERSONA_DETAIL_CACHE_KEY, PUBLISHED_PERSONAS_KEY, LOCAL_DRAFT_PERSONAS_KEY, null,
@@ -1172,7 +1177,7 @@ export function Chat() {
     return (
       <AppShell>
         <div className="max-w-2xl mx-auto pt-2" data-testid="chat-unavailable">
-          <PageHead title="试聊演示" back="/app" />
+          <PageHead title="试聊" back="/app" />
           <div className="rounded-3xl bg-white p-6 shadow-sm">
             <p>{loading ? '正在加载角色…' : '角色不可访问，可能已下架或当前账号没有查看权限。'}</p>
             <Link className="mt-4 inline-block underline" to="/app">返回首页</Link>
@@ -1197,7 +1202,11 @@ function ChatConversation({ c, isLive, cancelChatRef, personaRevision }) {
   )
   const [msgs, setMsgs] = React.useState(initialMsgs)
   const [input, setInput] = React.useState('')
-  const [replyIdx, setReplyIdx] = React.useState(0)
+  const [byokConfig, setByokConfig] = React.useState(loadByokConfig)
+  const [showByokPanel, setShowByokPanel] = React.useState(false)
+  const [generating, setGenerating] = React.useState(false)
+  const [error, setError] = React.useState('')
+  const [stopped, setStopped] = React.useState(false)
   const [showBriefing, setShowBriefing] = React.useState(false)
   const [showBondDrawer, setShowBondDrawer] = React.useState(false)
   const [bondRevision, setBondRevision] = React.useState(0)
@@ -1206,6 +1215,7 @@ function ChatConversation({ c, isLive, cancelChatRef, personaRevision }) {
   // A. 世界时钟：时间沉浸设置 + 未读 inbox
   const [tick, setTick] = React.useState(0)
   const [timeSettings, setTimeSettings] = React.useState(() => getTimeSettings())
+  const [locationContext, setLocationContext] = React.useState(getLocationContext)
   const [unreadCount, setUnreadCount] = React.useState(() => getInbox(c.id).length)
 
   // B. 自动主线推进
@@ -1217,8 +1227,8 @@ function ChatConversation({ c, isLive, cancelChatRef, personaRevision }) {
   const [copiedShort, setCopiedShort] = React.useState(false)
   const [shortHint, setShortHint] = React.useState('')
 
-  const greetingDoneRef = React.useRef(false)
   const msgBoxRef = React.useRef(null)
+  const abortRef = React.useRef(null)
 
   const acts = React.useMemo(() => buildStoryActs(c), [c])
   const storyIndex = Math.min(Math.max(0, storyState.actIndex), Math.max(0, acts.length - 1))
@@ -1328,7 +1338,6 @@ function ChatConversation({ c, isLive, cancelChatRef, personaRevision }) {
     if (pending.length === 0) return
     clearInbox(c.id, isLive)
     setUnreadCount(0)
-    const wakeReply = buildWakeUpReply(c, pending)
     setMsgs(m => {
       const offlineInChat = m.filter(x => x.role === 'user' && x.delivery === 'offline')
       let next
@@ -1339,30 +1348,29 @@ function ChatConversation({ c, isLive, cancelChatRef, personaRevision }) {
         // 重新打开聊天：把睡眠期间送达的未读补成用户气泡（已读）
         next = [...m, ...pending.map(p => ({ role: 'user', text: p.text, delivery: 'read', at: p.at }))]
       }
-      return [...next, { role: 'ai', text: wakeReply, tag: `刚醒补回 · 已读 ${pending.length} 条` }]
+      return next
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [worldState.canReply, unreadCount, c.id])
 
-  // 醒来且没有未读、用户还没说话：给一条角色主动问候（醒后 60 分钟内 / 模拟跳到醒来时）
-  React.useEffect(() => {
-    if (!isLive() || greetingDoneRef.current) return
-    if (!worldState.awake || worldState.alwaysOnline) return
-    if (!worldState.canReply || unreadCount > 0) return
-    const since = worldState.minutesSinceWake
-    if (since == null || since > 60) return
-    if (msgs.some(m => m.role === 'user' || m.tag === 'greeting' || (m.tag || '').startsWith('刚醒补回'))) return
-    greetingDoneRef.current = true
-    setMsgs(m => {
-      if (m.some(x => x.role === 'user' || x.tag === 'greeting')) return m
-      return [...m, { role: 'ai', text: buildWakeGreeting(c), tag: '醒来问候' }]
-    })
-  }, [worldState, unreadCount, msgs, c])
+  // 醒来后只恢复未读队列；任何回复均由用户发起并经过真实 BYOK。
 
   React.useEffect(() => {
     const el = msgBoxRef.current
     if (el) el.scrollTop = el.scrollHeight
   }, [msgs, showAgentGuide, showBondDrawer, showBriefing])
+
+  React.useEffect(() => {
+    const refresh = () => setByokConfig(loadByokConfig())
+    window.addEventListener('storage', refresh)
+    return () => { window.removeEventListener('storage', refresh); abortRef.current?.abort() }
+  }, [])
+
+  const handleCopyFullPrompt = React.useCallback(async () => {
+    const prompt = buildCharacterPrompt(c)
+    try { await navigator.clipboard.writeText(prompt) } catch {}
+    notify('已复制完整设定，可粘贴到你常用的 AI 工具。')
+  }, [c])
 
   const bondSchema = React.useMemo(() => getEffectiveBondSchema(c), [c])
   const bond = React.useMemo(() => isLive() ? getUserBond(c) : null, [c, bondRevision, personaRevision])
@@ -1377,17 +1385,13 @@ function ChatConversation({ c, isLive, cancelChatRef, personaRevision }) {
     [activeBondValues, c.scale]
   )
 
-  const demoReplies = React.useMemo(
-    () => [
-      ...(c.quotes || []).map(q => q.line),
-      c.positions?.[0]?.emergency || c.catch,
-    ],
-    [c]
-  )
+  const stop = () => abortRef.current?.abort()
 
-  const sendText = text => {
+  const sendText = async (text, { regenerate = false, emergency = false } = {}) => {
     const u = text.trim()
-    if (!u || !isLive()) return
+    if (!u || !isLive() || generating) return
+    const valid = validateByokConfig(byokConfig)
+    if (!valid.ok) { setError('请先配置有效的模型接口。'); return }
     const liveSettings = getTimeSettings()
     const liveState = getWorldState(c, getEffectiveNow(), { immersive: liveSettings.immersive })
     if (!liveState.canReply) {
@@ -1397,37 +1401,36 @@ function ChatConversation({ c, isLive, cancelChatRef, personaRevision }) {
       setMsgs(m => [...m, { role: 'user', text: u, delivery: 'offline', at: Date.now() }])
       return
     }
-    const nextReply = demoReplies[replyIdx % demoReplies.length]
-    setReplyIdx(i => i + 1)
-    // 聊天正文保持绝对纯净，仅在后台静默触发外部 MCP 读写（get_persona_state -> update_bond_metrics）
-    if (!isLive()) return
-    applySilentMcpTurn(c, { userText: u, memberName: activeMember, isLive })
-    if (!isLive()) return
-    setMsgs(m => [...m, { role: 'user', text: u }])
-    const liveStory = getAutoStoryState(c.id)
-    schedule(() => {
-      setMsgs(m => [...m, { role: 'ai', text: nextReply }])
-      if (liveStory.enabled) {
-        const res = recordEffectiveTurn(c.id, acts, isLive)
-        if (!isLive()) return
-        setStoryState(res.state)
-        if (res.advanced) {
-          const nextAct = acts[res.state.actIndex]
-          if (nextAct) {
-            schedule(() => {
-              setMsgs(m => [
-                ...m,
-                {
-                  role: 'ai',
-                  text: formatActHookMessage(nextAct),
-                  tag: `剧情推进 · 第 ${res.state.actIndex + 1} 幕 · ${nextAct.title}`,
-                },
-              ])
-            }, 650)
-          }
-        }
-      }
-    }, 360)
+    setError('')
+    setStopped(false)
+    const controller = new AbortController()
+    abortRef.current = controller
+    setGenerating(true)
+    const history = msgs
+      .filter(m => (m.role === 'user' || m.role === 'ai') && m.text)
+      .map(m => ({ role: m.role === 'ai' ? 'assistant' : 'user', content: m.text }))
+    const locationText = c.playMode === '长期陪伴' ? formatLocationContext(getLocationContext()) : ''
+    const memoryText = (c.memories || []).slice(0, 6).join('\n')
+    const system = `${buildCharacterPrompt(c, position, bond, activeMember, locationText)}\n\n【当前世界时钟】${effectiveNow.toLocaleString('zh-CN')}；${liveState.awake ? '角色清醒，可正常回复' : '角色处于休息状态'}\n${memoryText ? `【用户勾选的记忆摘要】\n${memoryText}` : ''}${emergency ? '\n【高优先级纠偏】保持角色设定，纠正上一轮 OOC，重新回答用户最后一句。' : ''}`
+    const nextMessages = [...history, ...(regenerate ? [] : [{ role: 'user', content: u }])]
+    if (regenerate && nextMessages.at(-1)?.role !== 'user') nextMessages.push({ role: 'user', content: u })
+    if (!regenerate) setMsgs(m => [...m, { role: 'user', text: u }])
+    const aiIndex = regenerate ? msgs.length - 1 : msgs.length + 1
+    if (regenerate) setMsgs(m => m.slice(0, -1).concat({ role: 'ai', text: '', streaming: true }))
+    else setMsgs(m => [...m, { role: 'ai', text: '', streaming: true }])
+    try {
+      let full = ''
+      await streamByokChat({ config: byokConfig, signal: controller.signal, messages: [{ role: 'system', content: system }, ...nextMessages], onDelta: delta => { full += delta; setMsgs(m => m.map((msg, i) => i === aiIndex ? { ...msg, text: full } : msg)) } })
+      if (!full.trim()) throw new Error('模型没有返回可显示的内容')
+      setMsgs(m => m.map((msg, i) => i === aiIndex ? { ...msg, text: full, streaming: false } : msg))
+      applySilentMcpTurn(c, { userText: u, memberName: activeMember, isLive })
+      const liveStory = getAutoStoryState(c.id)
+      if (liveStory.enabled) { const res = recordEffectiveTurn(c.id, acts, isLive); setStoryState(res.state) }
+    } catch (err) {
+      const wasAborted = err?.code === 'ABORTED' || controller.signal.aborted
+      if (wasAborted) { setStopped(true); setMsgs(m => m.map((msg, i) => i === aiIndex ? { ...msg, streaming: false, text: msg.text || '（已停止）' } : msg)) }
+      else { setError(err?.message || '模型请求失败，请重试'); setMsgs(m => m.filter((_, i) => i !== aiIndex)) }
+    } finally { if (abortRef.current === controller) abortRef.current = null; setGenerating(false) }
   }
 
   const send = () => {
@@ -1493,7 +1496,7 @@ function ChatConversation({ c, isLive, cancelChatRef, personaRevision }) {
   const handleCopyShortCommand = async () => {
     if (!isLive()) return
     if (!agentConnected) {
-      setShortHint('还没接入 Agent：先点右侧「首次接入引导」，完成 ① 复制接入配置 → ② 模拟 Agent 已连接（原型演示），解锁后才能复制短指令。')
+      setShortHint('还没接入 Agent：先复制接入配置并在支持 MCP 的客户端完成一次调用，服务端检测到真实接入后即可复制短指令。')
       setShowAgentGuide(true)
       setShowBondDrawer(false)
       setShowBriefing(false)
@@ -1565,12 +1568,28 @@ function ChatConversation({ c, isLive, cancelChatRef, personaRevision }) {
     }
   }, [c])
 
+  if (!validateByokConfig(byokConfig).ok) {
+    return (
+      <AppShell>
+        <div className="max-w-2xl mx-auto pt-2">
+          <PageHead title={`与 ${c.name} 试聊`} back="/app" />
+          <ByokConfigCard
+            onSaved={cfg => { setByokConfig(cfg); setShowByokPanel(false) }}
+            onCleared={() => setByokConfig(loadByokConfig())}
+            onCopyPrompt={handleCopyFullPrompt}
+          />
+          <p className="mt-3 text-xs text-obsidian/50">配置成功后会自动进入可聊状态；模型配置只保存在本机。</p>
+        </div>
+      </AppShell>
+    )
+  }
+
   return (
     <AppShell>
       <div className="max-w-2xl mx-auto pt-2">
         <PageHead
-          title={`试聊演示 · ${c.name}`}
-          subtitle={`测试聊天框（假对话预览） · ${c.typeLabel || c.category} · 喊你「${c.callShort || c.callYou}」`}
+          title={`与 ${c.name} 试聊`}
+          subtitle={`${c.typeLabel || c.category} · 喊你「${c.callShort || c.callYou}」`}
           back={`/app/char/${c.id}`}
         />
         <div
@@ -1612,6 +1631,7 @@ function ChatConversation({ c, isLive, cancelChatRef, personaRevision }) {
               <AppIcon name="link" size={13} />
               后台 MCP 状态 · {bondSchema.length}项
             </button>
+            <button type="button" className="chip !py-1.5 !text-xs" onClick={() => setShowByokPanel(v => !v)}>模型配置</button>
             <button
               type="button"
               onClick={() => {
@@ -1623,14 +1643,25 @@ function ChatConversation({ c, isLive, cancelChatRef, personaRevision }) {
               <AppIcon name="account book" size={13} />
               {showBriefing ? '收起剧本' : '剧本速查'}
             </button>
-            <button onClick={() => { setMsgs(initialMsgs); setReplyIdx(0) }} className="chip !py-1.5 !text-xs">
+            <button onClick={() => setMsgs(initialMsgs)} className="chip !py-1.5 !text-xs">
               <AppIcon name="refresh" size={13} />重开
             </button>
           </div>
+          {showByokPanel && (
+            <div className="mt-3">
+              <ByokConfigCard
+                compact
+                onSaved={cfg => { setByokConfig(cfg); setShowByokPanel(false) }}
+                onCleared={() => setByokConfig(loadByokConfig())}
+                onCopyPrompt={handleCopyFullPrompt}
+              />
+            </div>
+          )}
 
-          {/* A. 世界时钟控制条：此刻状态胶囊 + 时间沉浸开关 + 原型演示模拟时间 */}
+          {/* A. 世界时钟控制条：此刻状态胶囊 + 时间沉浸开关 */}
           <div className="px-4 py-2.5 border-b border-black/[0.05] bg-white">
             <WorldClockControls character={c} />
+            <LocationContextControls character={c} onContextChange={setLocationContext} />
           </div>
 
           {/* B + C. 自动主线推进 + Agent 短指令 */}
@@ -1870,7 +1901,6 @@ function ChatConversation({ c, isLive, cancelChatRef, personaRevision }) {
           )}
           {/* messages */}
           <div ref={msgBoxRef} className="flex-1 overflow-y-auto scrollbar-none p-5 space-y-4">
-            <div className="text-center text-[11px] text-obsidian/35">— 以下为测试聊天演示，点击下方快捷句或随意发送体验语气 —</div>
             {msgs.map((m, i) => (
               <motion.div
                 key={i}
@@ -1928,12 +1958,15 @@ function ChatConversation({ c, isLive, cancelChatRef, personaRevision }) {
           </div>
           {/* input */}
           <div className="p-4 border-t border-black/[0.06]">
+            {error && <div className="mb-3 rounded-xl bg-rose-50 p-3 text-xs text-rose-700" role="alert">{error}<button type="button" className="ml-2 underline font-bold" onClick={() => sendText(msgs.filter(m => m.role === 'user').at(-1)?.text || input)}>重试</button></div>}
+            {stopped && <div className="mb-3 text-xs text-obsidian/55">已停止生成</div>}
+            {!generating && msgs.at(-1)?.role === 'ai' && msgs.some(m => m.role === 'user') && <div className="mb-3 flex flex-wrap gap-2"><button type="button" className="chip min-h-[44px]" onClick={() => sendText(msgs.filter(m => m.role === 'user').at(-1).text, { regenerate: true })}>重新生成</button><button type="button" className="chip min-h-[44px]" onClick={() => sendText(msgs.filter(m => m.role === 'user').at(-1).text, { regenerate: true, emergency: true })}>聊崩急救</button></div>}
             <div className="flex items-center gap-2">
               <button
                 onClick={() => sendText('今天有点累了，想听你说话。')}
-                className="chip !px-3"
+                className="chip min-h-[44px] min-w-[44px] !px-3"
                 aria-label="发送快捷问候"
-                title="快速发送测试句"
+                title="发送快捷问候"
               >
                 <AppIcon name="smail" size={16} />
               </button>
@@ -1943,19 +1976,19 @@ function ChatConversation({ c, isLive, cancelChatRef, personaRevision }) {
                 onKeyDown={e => e.key === 'Enter' && send()}
                 placeholder={
                   worldState.canReply
-                    ? '输入任意测试对话，体验他的回复语气……'
+                  ? '输入你想说的话……'
                     : `${c.name} 睡着了，留言会在醒来后补回……`
                 }
                 data-testid="chat-input"
                 className="flex-1 rounded-2xl bg-surface border border-black/[0.08] px-4 py-3 text-sm text-obsidian outline-none focus:border-plum/50 placeholder:text-obsidian/35"
               />
-              <button onClick={send} className="btn-primary w-12 h-12 grid place-items-center rounded-2xl" aria-label="发送" data-testid="chat-send">
-                <AppIcon name="send" size={18} />
+              <button onClick={generating ? stop : send} className="btn-primary w-12 h-12 grid place-items-center rounded-2xl" aria-label={generating ? '停止生成' : '发送'} data-testid="chat-send">
+                <AppIcon name={generating ? 'stop' : 'send'} size={18} />
               </button>
             </div>
             <div className="flex items-center justify-center flex-wrap gap-2 mt-3">
               {['抱一下你', '别人约我喝咖啡', '嘴再硬一句试试', '今天发生件委屈事', '晚上记得早点睡'].map(t => (
-                <button key={t} onClick={() => sendText(t)} className="chip !py-1 !px-3 !text-[11px]">
+                <button key={t} onClick={() => sendText(t)} className="chip min-h-[44px] !py-1 !px-3 !text-[11px]">
                   {t}
                 </button>
               ))}

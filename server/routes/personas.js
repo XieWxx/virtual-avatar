@@ -10,6 +10,8 @@ import { getPublicConfig, randomId } from '../middleware/auth.js'
 import { assignShortCode, isValidShortCode } from '../services/shortCode.js'
 import { REPORT_REASON_TYPES, isAllowedCoverImage, precheckPersona } from '../services/moderation.js'
 import { RULES, consume } from '../middleware/rateLimit.js'
+import { BOND_METRIC_CATALOG } from '../services/bondEngine.js'
+import { requireHumanVerification } from '../services/turnstile.js'
 
 const MAX_LIMIT = 100
 const DEFAULT_LIMIT = 50
@@ -17,6 +19,28 @@ const MAX_NAME_LENGTH = 24
 const MAX_DETAIL_LENGTH = 500
 const UPLOAD_BODY_LIMIT = 3 * 1024 * 1024
 const MAX_UPLOAD_BYTES = 2 * 1024 * 1024
+
+function validateBondReactionDeltas(reactions, bondSchema = []) {
+  const allowed = new Set([
+    ...BOND_METRIC_CATALOG.map(metric => metric.key),
+    ...(Array.isArray(bondSchema) ? bondSchema.map(metric => metric?.key).filter(Boolean) : []),
+  ])
+  for (const [eventType, reaction] of Object.entries(reactions || {})) {
+    const entries = eventType === 'keywords'
+      ? Object.entries(reaction || {}).flatMap(([word, config]) => [[`keywords.${word}`, config]])
+      : [[eventType, reaction]]
+    for (const [entryName, entry] of entries) {
+      if (eventType === 'keywords' && !String(entryName.slice('keywords.'.length)).trim()) {
+        throw errors.validation('反应表 keywords 的敏感词不能为空')
+      }
+      for (const [key, value] of Object.entries(entry?.deltas || {})) {
+        if (!allowed.has(key)) throw errors.validation(`反应表 ${entryName}.${key} 不是标准或角色自定义维度`)
+        const num = Number(value)
+        if (!Number.isInteger(num) || num < -30 || num > 30) throw errors.validation(`反应表 ${entryName}.${key} 增量必须是整数且在 [-30, 30] 内`)
+      }
+    }
+  }
+}
 
 /** 公开卡片字段（前端卡片所需 + 短码 + 计数），绝不包含私人记忆与作者社媒 */
 export function toPublicCard(row, shortCode, reaction = {}) {
@@ -221,6 +245,7 @@ export function registerPersonaRoutes(router) {
     if (!limit.allowed) throw errors.rateLimited('发布过于频繁，请 1 小时后再试')
 
     const payload = ctx.body || {}
+    await requireHumanVerification(ctx)
     const name = String(payload.name || '').trim()
     const age = Number(payload.age)
     const playMode = String(payload.playMode || '')
@@ -235,6 +260,7 @@ export function registerPersonaRoutes(router) {
     if (!isAllowedCoverImage(payload.coverImage)) {
       throw errors.validation('封面仅支持 /holo-pack/ 或 /uploads/ 站内地址，请先调用 /api/uploads/cover')
     }
+    validateBondReactionDeltas(payload.bondReactions, payload.bondSchema)
 
     // 2) 机审预检（年龄 >= 24、红线违禁词、导流拦截）
     const pub = getPublicConfig(ctx.db)
@@ -305,6 +331,7 @@ export function registerPersonaRoutes(router) {
     }
 
     const payload = ctx.body || {}
+    await requireHumanVerification(ctx)
     const name = String(payload.name || row.name).trim()
     const age = Number(payload.age ?? row.age)
     const playMode = String(payload.playMode || row.play_mode)
@@ -316,6 +343,7 @@ export function registerPersonaRoutes(router) {
     if (!isAllowedCoverImage(payload.coverImage ?? row.cover_image)) {
       throw errors.validation('封面仅支持 /holo-pack/ 或 /uploads/ 站内地址')
     }
+    validateBondReactionDeltas(payload.bondReactions, payload.bondSchema || parseProfile(row).bondSchema)
 
     const pub = getPublicConfig(ctx.db)
     const audit = precheckPersona({ ...parseProfile(row), ...payload }, { extraBannedWords: pub.extraBannedWords })
@@ -537,16 +565,20 @@ export function registerPersonaRoutes(router) {
 
   router.post('/api/reports', async (ctx) => {
     const user = ctx.resolveUser()
+    if (user.mode === 'demo') throw errors.unauthorized('举报前请先登录')
     const limit = consume(`report:${user.userId}`, RULES.publishUser.capacity, RULES.publishUser.refillMs)
     if (!limit.allowed) throw errors.rateLimited('举报提交过于频繁，请 1 小时后再试')
 
     const personaId = String(ctx.body.personaId || '')
     const reasonType = String(ctx.body.reasonType || '')
-    const detail = String(ctx.body.detail || '').slice(0, MAX_DETAIL_LENGTH)
+    const detail = String(ctx.body.detail || '')
 
     if (!personaId) throw errors.validation('personaId 不能为空')
     if (!REPORT_REASON_TYPES.includes(reasonType)) {
       throw errors.validation(`reasonType 必须是 ${REPORT_REASON_TYPES.join(' / ')}`)
+    }
+    if (detail.length > MAX_DETAIL_LENGTH) {
+      throw errors.validation(`举报补充说明不能超过 ${MAX_DETAIL_LENGTH} 字`)
     }
     const persona = ctx.db.get('SELECT id FROM personas WHERE id = ?', personaId)
     if (!persona) throw errors.notFound('被举报角色不存在')
