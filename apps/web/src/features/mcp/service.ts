@@ -1,0 +1,2 @@
+import type {McpTokenMeta} from '@guanwo/domain';import {request} from '../api/client';
+export const mcp={list:()=>request<McpTokenMeta[]>('/api/v1/auth/mcp-tokens'),issue:(label:string)=>request<{token:string;meta:McpTokenMeta}>('/api/v1/auth/mcp-tokens','POST',{label}),rotate:(id:string)=>request<{token:string;meta:McpTokenMeta}>(`/api/v1/auth/mcp-tokens/${id}/rotate`,'POST'),revoke:(id:string)=>request(`/api/v1/auth/mcp-tokens/${id}`,'DELETE')};

@@ -1,0 +1,19 @@
+{
+  "name": "guanwo-monorepo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "pnpm -r build",
+    "test": "pnpm --filter @guanwo/rules test && pnpm --filter @guanwo/api test && pnpm --filter @guanwo/web test",
+    "typecheck": "pnpm -r typecheck",
+    "dev": "pnpm -r --parallel --filter @guanwo/api --filter @guanwo/web dev",
+    "dev:api": "pnpm --filter @guanwo/api dev",
+    "dev:web": "pnpm --filter @guanwo/web dev"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "tsx": "^4.20.6",
+    "vitest": "^3.2.4",
+    "@types/node": "^22.15.30"
+  }
+}

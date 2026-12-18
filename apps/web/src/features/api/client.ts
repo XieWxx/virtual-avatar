@@ -1,0 +1,5 @@
+export type ApiError={code:string;message:string;recoveryHint:string;details?:unknown};
+export function getToken(){return localStorage.getItem('gw:token')??''}
+export function setToken(token:string){token?localStorage.setItem('gw:token',token):localStorage.removeItem('gw:token')}
+export function clearLocalUser(){setToken('');Object.keys(localStorage).filter(k=>k.startsWith('gw:draft:')).forEach(k=>localStorage.removeItem(k))}
+export async function request<T>(path:string,method='GET',body?:unknown):Promise<T>{let response:Response;try{response=await fetch(path,{method,headers:{...(getToken()?{Authorization:`Bearer ${getToken()}`}:{ }),...(body!==undefined?{'Content-Type':'application/json'}:{})},body:body===undefined?undefined:JSON.stringify(body)})}catch{throw {code:'NETWORK',message:'网络连接失败',recoveryHint:'请检查网络后重试'} as ApiError}const data=await response.json().catch(()=>null);if(!response.ok)throw (data?.message?data:{code:'HTTP',message:`请求失败 (${response.status})`,recoveryHint:'请稍后重试'}) as ApiError;return data as T}
