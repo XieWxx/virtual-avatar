@@ -955,9 +955,9 @@ export default function WorkshopPage() {
     'w-full rounded-2xl bg-surface border border-black/[0.08] px-4 py-3 text-sm text-obsidian outline-none focus:border-plum/50 placeholder:text-obsidian/35 transition'
 
   const renderAiTextAssistCard = ({ compact = false } = {}) => (
-    <section className="rounded-2xl bg-surface/80 border border-plum/15 p-4 md:p-5 space-y-4">
+    <section className="min-w-0 rounded-2xl bg-surface/80 border border-plum/15 p-4 md:p-5 space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
+        <div className="min-w-0 break-words">
           <div className="inline-flex items-center gap-1.5 text-xs font-bold text-plum">
             <AppIcon name="smail" size={14} />
             AI 创作助手 · 示例对话与故事开端建议
@@ -1046,12 +1046,12 @@ export default function WorkshopPage() {
       </div>
 
       {aiTextError && (
-        <div role="alert" className="rounded-xl bg-rose-50 border border-rose-200/70 p-3 text-xs text-rose-700">
+        <div role="alert" className="break-words rounded-xl bg-rose-50 border border-rose-200/70 p-3 text-xs text-rose-700">
           {aiTextError}
         </div>
       )}
       {aiTextSuccess && (
-        <div className="rounded-xl bg-lavender/75 border border-plum/15 p-3 text-xs text-plum font-medium">
+        <div className="break-words rounded-xl bg-lavender/75 border border-plum/15 p-3 text-xs text-plum font-medium">
           {aiTextSuccess}
         </div>
       )}
@@ -1169,7 +1169,7 @@ export default function WorkshopPage() {
       </div>
 
       {aiStatus.loaded && !aiStatus.configured && (
-        <div className="w-full max-w-[1152px] mx-auto px-4 sm:px-6 lg:px-8 mb-4">
+        <div className="w-full mb-4">
           <div className="rounded-2xl bg-amber-50/90 border border-amber-200/80 px-4 py-3 text-xs text-amber-800 flex flex-wrap items-center justify-between gap-2">
             <span>当前服务端暂未启用 AI 辅助生成与生图服务，不影响正常手动创作、本地保存与发布。</span>
           </div>
@@ -2615,15 +2615,13 @@ export default function WorkshopPage() {
         <div className="mt-6 grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_320px] gap-6 items-start">
           <div className="min-w-0 space-y-4">
           <div className="grid grid-cols-1 gap-4">
-          {preview.archiveSections.map((sec, idx) => {
+          {preview.archiveSections.map((sec) => {
             const isEditing = editingSectionId === sec.id
             const charLen = sec.content.replace(/\s+/g, '').length
             return (
               <div
                 key={sec.id}
                 className={`rounded-2xl p-4 md:p-5 border transition ${
-                  ''
-                } ${
                   sec.isEdited
                     ? 'bg-lavender/45 border-plum/30'
                     : 'bg-surface/75 border-black/[0.06]'
