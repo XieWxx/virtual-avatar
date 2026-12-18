@@ -25,6 +25,11 @@ export function createDb(dbPath) {
 
 export function applySchema(db) {
   const sql = fs.readFileSync(SCHEMA_PATH, 'utf8')
+  // CREATE INDEX in schema requires the column to exist on legacy databases.
+  const columns = db.prepare('PRAGMA table_info(personas)').all()
+  if (columns.length && !columns.some(column => column.name === 'visibility')) {
+    db.exec("ALTER TABLE personas ADD COLUMN visibility TEXT NOT NULL DEFAULT 'public'")
+  }
   db.exec(sql)
 }
 

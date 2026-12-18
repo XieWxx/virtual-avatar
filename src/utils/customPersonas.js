@@ -584,6 +584,9 @@ export function normalizeApiPersona(raw, fallback = null) {
   return {
     ...(fallback || {}),
     ...raw,
+    visibility: raw.visibility || fallback?.visibility || 'public',
+    promptStats: raw.promptStats || fallback?.promptStats || null,
+    featureBadges: Array.isArray(raw.featureBadges) ? raw.featureBadges : (fallback?.featureBadges || []),
     uses: Number(raw.uses ?? raw.usesCount ?? fallback?.uses ?? 0),
     likes: Number(raw.likes ?? raw.likesCount ?? fallback?.likes ?? 0),
     savesCount: Number(raw.savesCount ?? raw.saves ?? fallback?.savesCount ?? 0),
@@ -711,6 +714,10 @@ export async function syncPersonasFromApi() {
           if (existing) {
             merged.push(normalizeApiPersona({
               ...existing,
+              visibility: item.visibility || existing.visibility || 'public',
+              tags: Array.isArray(item.tags) && item.tags.length ? item.tags : (existing.tags || []),
+              promptStats: item.promptStats || existing.promptStats || null,
+              featureBadges: Array.isArray(item.featureBadges) ? item.featureBadges : (existing.featureBadges || []),
               auditStatus: item.auditStatus || existing.auditStatus || 'approved',
               auditReason: item.auditReason || existing.auditReason || '',
               shortCode: item.shortCode || existing.shortCode || '',
@@ -889,6 +896,8 @@ export async function publishPersonaViaApi(persona, { isEdit = false, turnstileT
   }
 
   const payload = {
+    tags: Array.isArray(persona.tags) ? persona.tags : [],
+    visibility: persona.visibility || 'public',
     turnstileToken,
     name: persona.name,
     age: Number(persona.age) || 25,
@@ -1172,6 +1181,7 @@ export function workshopPreviewToCharacter(cfg, preview, existingId = null) {
 
   return {
     id,
+    visibility: cfg.visibility || 'public',
     isUserPublished: true,
     publishedAt: new Date().toISOString(),
     authorName: (cfg.authorName || '').trim() || '我（工坊共创）',
@@ -1204,11 +1214,9 @@ export function workshopPreviewToCharacter(cfg, preview, existingId = null) {
     ],
     uses: 1,
     likes: 1,
-    tags: [
-      preview.worldviewObj.label,
-      preview.effectiveStage,
-      isGroup ? `${groupCast.length}人群像` : preview.effectiveFlavor.label,
-    ],
+    tags: Array.isArray(cfg.tags) && cfg.tags.length > 0
+      ? [...new Set(cfg.tags.map(tag => String(tag || '').trim()).filter(Boolean))].slice(0, 10)
+      : [preview.worldviewObj.label, preview.effectiveStage, isGroup ? `${groupCast.length}人群像` : preview.effectiveFlavor.label],
     playMode: preview.playMode,
     mcpSlug: id,
     relationshipStage: stageShort,

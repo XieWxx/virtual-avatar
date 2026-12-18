@@ -103,6 +103,7 @@ CREATE TABLE IF NOT EXISTS personas (
   cover_image       TEXT NOT NULL DEFAULT '',
   is_custom_cover   INTEGER NOT NULL DEFAULT 0 CHECK (is_custom_cover IN (0, 1)),
   grad              TEXT NOT NULL DEFAULT 'linear-gradient(145deg,#6a5cff,#b06bff)',
+  visibility        TEXT NOT NULL DEFAULT 'public' CHECK (visibility IN ('public', 'unlisted', 'private')),
   audit_status      TEXT NOT NULL DEFAULT 'approved'
                     CHECK (audit_status IN ('pending_review', 'approved', 'rejected', 'takedown')),
   audit_reason      TEXT NOT NULL DEFAULT '',
@@ -118,6 +119,8 @@ CREATE INDEX IF NOT EXISTS idx_personas_feed
   ON personas (audit_status, source_type, category, play_mode, uses_count DESC, published_at DESC);
 CREATE INDEX IF NOT EXISTS idx_personas_author
   ON personas (author_user_id, updated_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_personas_visibility_feed ON personas (visibility, audit_status, published_at DESC);
 
 -- 8. 6 位短码唯一映射表（严格排除 0/O/1/I）
 CREATE TABLE IF NOT EXISTS short_codes (
@@ -255,3 +258,24 @@ CREATE TABLE IF NOT EXISTS admin_audit_logs (
   detail_json   TEXT NOT NULL,
   created_at    TEXT NOT NULL
 );
+
+-- 用户收藏夹
+CREATE TABLE IF NOT EXISTS user_collections (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 24),
+  description TEXT NOT NULL DEFAULT '',
+  mood_tag TEXT NOT NULL DEFAULT '',
+  is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_user_collections_owner ON user_collections (user_id, created_at);
+CREATE TABLE IF NOT EXISTS user_collection_items (
+  collection_id TEXT NOT NULL REFERENCES user_collections(id) ON DELETE CASCADE,
+  persona_id TEXT NOT NULL REFERENCES personas(id) ON DELETE CASCADE,
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (collection_id, persona_id)
+);
+CREATE INDEX IF NOT EXISTS idx_collection_items_persona ON user_collection_items (persona_id);

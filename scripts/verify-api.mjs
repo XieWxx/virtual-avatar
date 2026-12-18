@@ -19,6 +19,7 @@ import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { createApp } from '../server/index.js'
+import { createDb, applySchema } from '../server/db/client.js'
 import { loadConfig } from '../server/config.js'
 import { seed } from '../server/db/seed.js'
 import { emit, subscriberCount } from '../server/services/mcpEvents.js'
@@ -1347,6 +1348,109 @@ async function test9_aiProxy() {
   }
 }
 
+async function testP0(api, accounts, app) {
+  section('P0. 可见度、标签与收藏夹')
+  const ownerReg = await api.post('/api/auth/register', { email: `p0_owner_${Date.now()}@test.local`, password: 'VerifyPass!2026', nickname: 'P0作者' })
+  assert.equal(ownerReg.status, 201, ownerReg.text)
+  const token = ownerReg.body.sessionToken
+  const otherReg = await api.post('/api/auth/register', { email: `p0_${Date.now()}@test.local`, password: 'VerifyPass!2026', nickname: '第二用户' })
+  assert.equal(otherReg.status, 201, otherReg.text)
+  const other = otherReg.body.sessionToken
+  let id, code
+  await check('角色标签清洗、筛选与卡片指标', async () => {
+    const created = await api.post('/api/personas', { name: 'P0标签角色', age: 26, category: '他黏你', playMode: '长期陪伴', identity: '标签验收角色', tags: [' 独特标签 ', '独特标签', 'x'.repeat(30), '', 4], exampleDialogues: ['你好'], memories: ['记得你不吃香菜'] }, { token })
+    assert.equal(created.status, 201, created.text)
+    id = created.body.persona.id; code = created.body.shortCode
+    const review = await api.post(`/api/admin/submissions/${id}/review`, { decision: 'approve' }, { headers: { 'X-Admin-Key': ADMIN_KEY } })
+    assert.equal(review.status, 200, review.text)
+    assert.deepEqual(created.body.persona.tags, ['独特标签', 'x'.repeat(24)])
+    const listing = await api.get('/api/personas?includeTags=独特标签')
+    assert.equal(listing.status, 200)
+    const card = listing.body.items.find(item => item.id === id)
+    assert.ok(card)
+    assert.equal(listing.body.tagCounts['独特标签'], 1)
+    assert.ok(card.promptStats.chars > 0 && card.promptStats.estimatedTokens > 0 && card.promptStats.tier)
+    assert.ok(card.featureBadges.includes('含示例对话'))
+    assert.ok(card.featureBadges.includes('含记忆包'))
+    const detail = (await api.get(`/api/personas/${id}`)).body.persona
+    assert.deepEqual(detail.tags, card.tags)
+    assert.deepEqual(detail.promptStats, card.promptStats)
+    assert.deepEqual(detail.featureBadges, card.featureBadges)
+    assert.equal(detail.privateMemories, undefined)
+    assert.equal(detail.socialLinks, undefined)
+    const excluded = await api.get('/api/personas?excludeTags=独特标签')
+    assert.ok(!excluded.body.items.some(item => item.id === id))
+  })
+  await check('三档可见度及权限', async () => {
+    const change = async visibility => api.patch(`/api/personas/${id}/visibility`, { visibility }, { token })
+    assert.equal((await api.patch(`/api/personas/${id}/visibility`, { visibility: 'private' }, { token: other })).status, 403)
+    assert.equal((await change('private')).status, 200)
+    assert.equal((await api.get(`/api/personas/${id}`, { token: other })).status, 404)
+    assert.equal((await api.get(`/api/personas/${id}`, { token })).status, 200)
+    const adminId = app.db.get('SELECT id FROM users WHERE email=?', otherReg.body.user.email).id
+    app.db.run("UPDATE users SET role='admin' WHERE id=?", adminId)
+    assert.equal((await api.get(`/api/personas/${id}`, { token: other })).status, 200)
+    assert.equal((await api.get(`/api/short-codes/${code}`)).status, 404)
+    assert.ok(!(await api.get('/api/personas')).body.items.some(item => item.id === id))
+    assert.equal((await change('unlisted')).status, 200)
+    const list = await api.get('/api/personas')
+    assert.ok(!list.body.items.some(item => item.id === id))
+    assert.equal(list.body.tagCounts['独特标签'], undefined)
+    assert.equal((await api.get(`/api/personas/${id}`)).status, 200)
+    const lookup = await api.get(`/api/short-codes/${code}`)
+    assert.equal(lookup.status, 200)
+    assert.equal(lookup.body.persona.visibility, 'unlisted')
+    assert.deepEqual(lookup.body.persona.tags, ['独特标签', 'x'.repeat(24)])
+    assert.equal((await change('public')).status, 200)
+  })
+  await check('收藏夹全流程与跨用户隔离', async () => {
+    const created = await api.post('/api/collections', { name: '初始' }, { token })
+    assert.equal(created.status, 201, created.text)
+    const cid = created.body.collection.id
+    const list = await api.get('/api/collections', { token })
+    assert.deepEqual(list.body.collections, list.body.items)
+    assert.ok(list.body.collections.some(item => item.id === cid))
+    for (const method of ['get', 'patch', 'del']) {
+      const r = method === 'patch' ? await api.patch(`/api/collections/${cid}`, { name: '非法' }, { token: other }) : await api[method](`/api/collections/${cid}`, { token: other })
+      assert.equal(r.status, 404)
+    }
+    assert.equal((await api.patch(`/api/collections/${cid}`, { name: '修改', moodTag: '开心' }, { token })).body.collection.moodTag, '开心')
+    const before = (await api.get(`/api/personas/${id}`, { token })).body.persona.savesCount
+    assert.equal((await api.put(`/api/collections/${cid}/items`, { personaId: id }, { token })).status, 200)
+    const saved = (await api.get(`/api/personas/${id}`, { token })).body.persona
+    assert.equal(saved.savesCount, before + 1); assert.equal(saved.savedByMe, true)
+    assert.equal((await api.del(`/api/collections/${cid}/items/${id}?removeSave=1`, { token })).status, 200)
+    const removed = (await api.get(`/api/personas/${id}`, { token })).body.persona
+    assert.equal(removed.savesCount, before); assert.equal(removed.savedByMe, false)
+    assert.equal((await api.put(`/api/collections/${cid}/items`, { personaId: id }, { token })).status, 200)
+    const beforeDelete = (await api.get(`/api/personas/${id}`, { token })).body.persona
+    assert.equal(beforeDelete.savedByMe, true)
+    assert.equal((await api.del(`/api/collections/${cid}`, { token })).status, 200)
+    const afterDelete = (await api.get(`/api/personas/${id}`, { token })).body.persona
+    assert.equal(afterDelete.savedByMe, true)
+    assert.equal(afterDelete.savesCount, beforeDelete.savesCount)
+    const deletionCollection = await api.post('/api/collections', { name: '角色删除清理' }, { token })
+    assert.equal(deletionCollection.status, 201, deletionCollection.text)
+    const deletionCid = deletionCollection.body.collection.id
+    assert.equal((await api.put(`/api/collections/${deletionCid}/items`, { personaId: id }, { token })).status, 200)
+    assert.equal((await api.del(`/api/personas/${id}`, { token })).status, 200)
+    const collectionAfterPersonaDelete = (await api.get('/api/collections', { token })).body.collections.find(item => item.id === deletionCid)
+    assert.equal(collectionAfterPersonaDelete.itemCount, 0)
+    assert.ok(!collectionAfterPersonaDelete.personaIds.includes(id))
+  })
+  await check('旧库 visibility 列和索引迁移', async () => {
+    const legacyPath = path.join(path.dirname(app.config?.dbPath || '/tmp/verify.sqlite'), 'legacy-p0.sqlite')
+    const db = createDb(legacyPath)
+    try {
+      db.exec("CREATE TABLE personas (id TEXT PRIMARY KEY, source_type TEXT, author_user_id TEXT, author_name TEXT, name TEXT, age INTEGER, category TEXT, play_mode TEXT, type_label TEXT, identity TEXT, catchphrase TEXT, cover_image TEXT, is_custom_cover INTEGER, grad TEXT, audit_status TEXT, audit_reason TEXT, machine_audit_json TEXT, profile_json TEXT, likes_count INTEGER, saves_count INTEGER, uses_count INTEGER, published_at TEXT, updated_at TEXT)")
+      db.exec("INSERT INTO personas (id, name, age, category, play_mode, profile_json, published_at, updated_at) VALUES ('legacy', '旧角色', 26, '测试', '长期陪伴', '{}', '2020', '2020')")
+      applySchema(db)
+      assert.equal(db.prepare("SELECT visibility FROM personas WHERE id='legacy'").get().visibility, 'public')
+      assert.ok(db.prepare("SELECT name FROM sqlite_master WHERE name='idx_personas_visibility_feed'").get())
+    } finally { db.close() }
+  })
+}
+
 /* ---------------- 主流程 ---------------- */
 
 async function main() {
@@ -1383,6 +1487,7 @@ async function main() {
     const accounts = await test2_accountAndRotate(api)
     const { pendingId } = await test3_moderationAndShortCode(api)
     await testP1SessionIsolation(api, app, baseUrl, accounts, pendingId)
+    await testP0(api, accounts, app)
     await test4_bondAndMemoryIsolation(api)
     await test5_mcp(api)
     await test6_worldClockAndInbox(api)

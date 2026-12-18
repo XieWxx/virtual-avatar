@@ -7,6 +7,27 @@ export const DEFAULT_RULE_TOGGLES = {
   silentBond: true,
 }
 
+export const PROMPT_VARIABLES = ['char', 'user', 'call', 'stage']
+
+export function resolvePromptVariables(character = {}, overrides = {}) {
+  return {
+    char: String(overrides.char || character.name || '角色'),
+    user: String(overrides.user || '你'),
+    call: String(overrides.call || character.callShort || character.callYou || '你'),
+    stage: String(overrides.stage || character.relationshipStageNote || '初识'),
+  }
+}
+
+export function applyPromptVariables(text, character = {}, overrides = {}) {
+  const values = resolvePromptVariables(character, overrides)
+  let result = String(text || '').replace(/\{\{(char|user|call|stage)\}\}/g, (_, key) => values[key])
+  const originalCall = character.callShort || character.callYou
+  if (overrides.call?.trim() && originalCall && originalCall !== values.call && originalCall !== '你') {
+    result = result.split(originalCall).join(values.call)
+  }
+  return result
+}
+
 export const RULE_TOGGLE_OPTIONS = [
   {
     key: 'antiPuppet',
@@ -189,7 +210,7 @@ export function getStoryStarters(character) {
  * 构建标准 SillyTavern Character Card V2（chara_card_v2）JSON 对象。
  * 严格隔离并剔除所有私人记忆（privateMemories / private_memories）。
  */
-export function buildSillyTavernCardV2(character, { prompt = '', activePos = null, author = '' } = {}) {
+export function buildSillyTavernCardV2(character, { prompt = '', activePos = null, author = '', variables = {} } = {}) {
   const safeChar = character && typeof character === 'object' ? { ...character } : {}
   // 显式剥离私人记忆，防止任何私人隐私泄露到导出文件中
   delete safeChar.privateMemories
@@ -233,7 +254,7 @@ export function buildSillyTavernCardV2(character, { prompt = '', activePos = nul
 
   const starters = getStoryStarters(safeChar)
 
-  return {
+  const card = {
     spec: 'chara_card_v2',
     spec_version: '2.0',
     data: {
@@ -267,6 +288,11 @@ export function buildSillyTavernCardV2(character, { prompt = '', activePos = nul
       },
     },
   }
+  for (const key of ['description', 'personality', 'scenario', 'first_mes', 'mes_example', 'creator_notes', 'system_prompt', 'post_history_instructions']) {
+    card.data[key] = applyPromptVariables(card.data[key], safeChar, variables)
+  }
+  card.data.alternate_greetings = card.data.alternate_greetings.map(value => applyPromptVariables(value, safeChar, variables))
+  return card
 }
 
 /**

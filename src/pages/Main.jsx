@@ -29,6 +29,8 @@ import {
   USER_INFO_KEY, PUBLISHED_PERSONAS_KEY, LOCAL_DRAFT_PERSONAS_KEY, getSessionKey,
 } from '../utils/apiClient'
 import { HOLO_CARDS } from '../components/HoloCard'
+import { TAG_GROUPS } from '../data/tagCatalog'
+import { estimatePromptStats } from '../utils/personaTools'
 import { CHAR_ART_MAP } from '../utils/characterArt'
 import FormattedChatContent from '../components/FormattedChatContent'
 import WorldClockControls from '../components/WorldClockControls'
@@ -70,6 +72,18 @@ import {
   isAgentConnected,
   syncAgentStatusFromApi,
 } from '../utils/shortCode'
+
+const isPublicPersona = persona => !['unlisted', 'private'].includes(persona?.visibility)
+const matchesTags = (persona, included, excluded) => {
+  const tags = persona.tags || []
+  return included.every(tag => tags.includes(tag)) && excluded.every(tag => !tags.includes(tag))
+}
+const cardPromptTier = persona => {
+  if (persona.promptStats?.tier) return persona.promptStats.tier
+  const tokens = persona.promptStats?.estimatedTokens ?? estimatePromptStats(persona.compiledPrompt || persona.desc || persona.identity || persona.quote || '').estimatedTokens
+  return tokens <= 800 ? '轻量' : tokens <= 1800 ? '标准' : '精修长卡'
+}
+const CardMeta = ({ persona }) => <div className="flex flex-wrap gap-1 px-3 pb-2"><span className="max-w-full break-words text-[10px] rounded-full bg-surface px-2 py-0.5 text-obsidian/55">{cardPromptTier(persona)}</span>{(persona.featureBadges || []).slice(0, 2).map(badge => <span key={badge} className="max-w-full break-words text-[10px] rounded-full bg-lavender/60 px-2 py-0.5 text-plum">{badge}</span>)}</div>
 
 const OFFICIAL_COVER_ASPECTS = {
   c1: 'aspect-[3/4]',
@@ -191,6 +205,10 @@ function mergeApiCounts(character, apiItems) {
     likedByMe: Boolean(hit.likedByMe),
     savedByMe: Boolean(hit.savedByMe),
     shortCode: hit.shortCode || character.shortCode || '',
+    tags: Array.isArray(hit.tags) && hit.tags.length ? hit.tags : character.tags,
+    visibility: hit.visibility || character.visibility || 'public',
+    promptStats: hit.promptStats || character.promptStats,
+    featureBadges: Array.isArray(hit.featureBadges) ? hit.featureBadges : character.featureBadges,
   }
 }
 
@@ -208,6 +226,13 @@ export function Home() {
   const [q, setQ] = React.useState('')
   const [debouncedQuery, setDebouncedQuery] = React.useState('')
   const [filterOpen, setFilterOpen] = React.useState(false)
+  const [includeTags, setIncludeTags] = React.useState([])
+  const [excludeTags, setExcludeTags] = React.useState([])
+  const [tagQuery, setTagQuery] = React.useState('')
+  const toggleTag = (tag, include) => {
+    if (include) { setIncludeTags(old => old.includes(tag) ? old.filter(t => t !== tag) : [...old, tag]); setExcludeTags(old => old.filter(t => t !== tag)) }
+    else { setExcludeTags(old => old.includes(tag) ? old.filter(t => t !== tag) : [...old, tag]); setIncludeTags(old => old.filter(t => t !== tag)) }
+  }
   const [publishedPersonas, setPublishedPersonas] = React.useState(() => getPublishedPersonas())
   const [apiPersonas, setApiPersonas] = React.useState(() => getApiPersonaItems())
   const nav = useNavigate()
@@ -249,12 +274,13 @@ export function Home() {
     .filter(c => mode === '全部模式' || c.playMode === mode)
     .filter(c => !kw || [c.name, c.category, c.playMode, c.relationLine, c.catch, c.identity, ...(c.tags || [])].join(' ').toLowerCase().includes(kw))
     .map(c => mergeApiCounts(c, apiPersonas))
+    .filter(c => isPublicPersona(c) && matchesTags(c, includeTags, excludeTags))
 
   const publishedSquareCards = React.useMemo(
     () =>
       publishedPersonas
         // 仅「已上架」的投稿进入公开广场；待审核 / 已驳回只对作者与运营可见
-        .filter(p => !p.auditStatus || p.auditStatus === 'approved')
+        .filter(p => (!p.auditStatus || p.auditStatus === 'approved') && isPublicPersona(apiPersonas.find(item => item.id === p.id) || p))
         .map(p => {
           const api = apiPersonas.find(item => item.id === p.id)
           return {
@@ -281,17 +307,18 @@ export function Home() {
             win: p.grad || 'linear-gradient(145deg,#6a5cff,#b06bff)',
             authorName: p.authorName || '我（工坊共创）',
             publishedAt: p.publishedAt || '',
+            tags: api?.tags?.length ? api.tags : (p.tags || []),
+            visibility: api?.visibility || p.visibility || 'public',
+            promptStats: api?.promptStats || p.promptStats,
+            featureBadges: api?.featureBadges || p.featureBadges || [],
           }
         }),
     [publishedPersonas, apiPersonas]
   )
 
-  const squareCards = React.useMemo(() => {
-    const filterFn = c =>
-      (cat === '全部' || c.category === cat) &&
-      (!kw || [c.name, c.category, c.trait, c.rarity, c.identity, c.quote, c.authorName].filter(Boolean).join(' ').toLowerCase().includes(kw))
+  const squareBase = React.useMemo(() => {
+    const userCards = publishedSquareCards.filter(isPublicPersona)
 
-    const userFiltered = publishedSquareCards.filter(filterFn)
 
     // 1) 内置全息卡：叠加后端 square_seed 的最新计数与点赞态
     const builtInFiltered = HOLO_CARDS.map(card => {
@@ -299,7 +326,7 @@ export function Home() {
         key => SQUARE_SEED_TO_HOLO[key] === card.id
       )
       const api = seedId ? apiPersonas.find(item => item.id === seedId) : null
-      if (!api) return { ...card, serverId: seedId }
+      if (!api) return { ...card, serverId: seedId, visibility: card.visibility || 'public' }
       return {
         ...card,
         uses: api.usesCount ?? card.uses,
@@ -307,14 +334,16 @@ export function Home() {
         likedByMe: Boolean(api.likedByMe),
         savedByMe: Boolean(api.savedByMe),
         serverId: api.id,
+        tags: api.tags?.length ? api.tags : card.tags,
+        visibility: api.visibility || card.visibility || 'public',
+        promptStats: api.promptStats || card.promptStats,
+        featureBadges: api.featureBadges || card.featureBadges || [],
       }
     })
-      .filter(filterFn)
-      .sort((a, b) => (sort === '热度' ? b.uses - a.uses : a.id.localeCompare(b.id)))
 
     // 2) 后端审核通过的投稿（user_custom 且已上架）
     const approvedSubmissions = apiPersonas
-      .filter(item => !item.isReactionStub && item.sourceType === 'user_custom' && (!item.auditStatus || item.auditStatus === 'approved'))
+      .filter(item => isPublicPersona(item) && !item.isReactionStub && item.sourceType === 'user_custom' && (!item.auditStatus || item.auditStatus === 'approved'))
       .filter(item => !publishedPersonas.some(p => p.id === item.id))
       .map(item => ({
         id: item.id,
@@ -341,11 +370,28 @@ export function Home() {
         win: item.grad || 'linear-gradient(145deg,#6a5cff,#b06bff)',
         authorName: item.authorName || '共创作者',
         publishedAt: item.publishedAt || '',
+        tags: item.tags || [],
+        visibility: item.visibility || 'public',
+        promptStats: item.promptStats,
+        featureBadges: item.featureBadges || [],
       }))
-      .filter(filterFn)
 
-    return [...userFiltered, ...approvedSubmissions, ...builtInFiltered]
-  }, [publishedSquareCards, apiPersonas, cat, kw, sort])
+    return [...userCards, ...approvedSubmissions, ...builtInFiltered]
+  }, [publishedSquareCards, apiPersonas, publishedPersonas])
+  const squareCards = React.useMemo(() => {
+    const filtered = squareBase.filter(c =>
+      isPublicPersona(c) && matchesTags(c, includeTags, excludeTags) &&
+      (cat === '全部' || c.category === cat) &&
+      (!kw || [c.name, c.category, c.trait, c.rarity, c.identity, c.quote, c.authorName, ...(c.tags || [])].filter(Boolean).join(' ').toLowerCase().includes(kw)))
+    const userCards = filtered.filter(c => c.isUserPublished && !c.isServerSubmission)
+    const submissions = filtered.filter(c => c.isServerSubmission)
+    const builtIn = filtered.filter(c => !c.isUserPublished).sort((a, b) => (sort === '热度' ? b.uses - a.uses : a.id.localeCompare(b.id)))
+    return [...userCards, ...submissions, ...builtIn]
+  }, [squareBase, cat, kw, sort, includeTags, excludeTags])
+  const tagBase = tab === 'official'
+    ? CHARACTERS.map(c => mergeApiCounts(c, apiPersonas)).filter(c => isPublicPersona(c) && (cat === '全部' || c.category === cat) && (mode === '全部模式' || c.playMode === mode))
+    : squareBase.filter(c => cat === '全部' || c.category === cat)
+  const tagCounts = Object.fromEntries(Object.values(TAG_GROUPS).flat().map(tag => [tag, tagBase.filter(c => (c.tags || []).includes(tag) && matchesTags(c, includeTags.filter(t => t !== tag), excludeTags.filter(t => t !== tag))).length]))
   const getOfficialWeight = React.useCallback((c, idx) => {
     const ratioWeight =
       OFFICIAL_COVER_ASPECTS[c.id] === 'aspect-[3/4]'
@@ -375,7 +421,7 @@ export function Home() {
     return ratioWeight + bodyWeight
   }, [])
 
-  const filterCount = (tab === 'official' ? mode !== '全部模式' : sort !== '热度') ? 1 : 0
+  const filterCount = ((tab === 'official' ? mode !== '全部模式' : sort !== '热度') ? 1 : 0) + includeTags.length + excludeTags.length
   return (
     <AppShell>
       <div className="pt-6 md:pt-8 [&_button]:min-h-[44px]">
@@ -428,7 +474,9 @@ export function Home() {
 
         <div id="home-filters" hidden={!filterOpen} className="mt-2 rounded-2xl bg-white border border-black/[0.06] p-3 flex flex-wrap items-center gap-2" role="region" aria-label="筛选条件">
           {tab === 'official' ? PLAY_MODES.map(m => <button type="button" key={m} className={`chip ${mode === m ? 'active' : ''}`} onClick={() => setMode(m)}>{m}</button>) : ['热度', '最新'].map(s => <button type="button" key={s} className={`chip ${sort === s ? 'active' : ''}`} onClick={() => setSort(s)}>{s}</button>)}
-          <button type="button" className="chip" onClick={() => { setMode('全部模式'); setSort('热度') }}>重置</button>
+          <button type="button" className="chip" onClick={() => { setMode('全部模式'); setSort('热度'); setIncludeTags([]); setExcludeTags([]) }}>重置</button>
+          <input aria-label="搜索筛选标签" value={tagQuery} onChange={e => setTagQuery(e.target.value)} placeholder="搜索标签" className="w-full rounded-xl border px-3 py-2 text-sm" />
+          {[['含以下标签（必选）', includeTags, true], ['排除以下标签（避雷）', excludeTags, false]].map(([title, selected, include]) => <div key={title} className="w-full"><h3 className="text-xs font-bold mb-2">{title}</h3>{Object.entries(TAG_GROUPS).map(([group, tags]) => <div key={group} className="mb-2"><span className="text-[10px] text-obsidian/45 mr-2">{group}</span>{tags.filter(tag => tag.includes(tagQuery.trim())).map(tag => <button key={tag} type="button" aria-pressed={selected.includes(tag)} onClick={() => toggleTag(tag, include)} className={`chip mr-1 mb-1 ${selected.includes(tag) ? (include ? 'active' : 'border-rose-500 bg-rose-50 text-rose-700 line-through') : ''}`}>{!include && selected.includes(tag) ? '× ' : ''}{tag} · {tagCounts[tag]}</button>)}</div>)}</div>)}
         </div>
 
         {/* 小红书式单行分类频道 + 模式/排序切换 */}
@@ -662,6 +710,7 @@ function CharacterCard({ c, idx = 0 }) {
             </div>
           </div>
 
+          <CardMeta persona={c} />
           {/* 笔记正文区 */}
           <div className="p-3 sm:p-3.5 flex-1 flex flex-col">
             <h3 className="text-[13px] sm:text-sm font-bold text-obsidian leading-snug line-clamp-2">
@@ -900,6 +949,7 @@ function SquareNoteCard({ card, idx, onOpen }) {
             </div>
           </div>
 
+          <CardMeta persona={card} />
           <div className="p-3 flex-1 flex flex-col">
             <h3 className="text-[13px] font-bold text-obsidian leading-snug line-clamp-2">
               {card.identity}：{cleanQuote}
@@ -1062,7 +1112,7 @@ function RankList({ byNew, apiItems }) {
       if ((!item.name && !merged.has(item.id)) || (item.auditStatus && item.auditStatus !== 'approved')) continue
       merged.set(item.id, { ...merged.get(item.id), ...item })
     }
-    const cards = Array.from(merged.values(), c => ({
+    const cards = Array.from(merged.values()).filter(isPublicPersona).map(c => ({
       ...c,
       uses: c.usesCount ?? c.uses ?? 0,
       likes: c.likesCount ?? c.likes ?? 0,

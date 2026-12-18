@@ -1,4 +1,5 @@
 import React from 'react'
+import { TAG_GROUPS } from '../data/tagCatalog'
 import HumanVerification from '../components/HumanVerification'
 import { useRequireAuth } from '../components/AuthDialog'
 import { Link } from 'react-router-dom'
@@ -48,6 +49,10 @@ import {
   SESSION_CHANGED_EVENT, SESSION_TOKEN_KEY, USER_INFO_KEY, getSessionToken,
   getAiStatus, generateWorkshopAssist, generateWorkshopImage,
 } from '../utils/apiClient'
+
+const IMAGE_STYLES = ['日系清透插画', '韩系半厚涂', '电影氛围肖像', '胶片颗粒光影', '柔和晚风色调']
+const presetTags = type => type === '宿敌' || type === '搞笑' ? ['欢喜冤家', '外冷内热', '现代都市'] : type === '纯爱' ? ['温柔', '日常陪伴', '边界清晰'] : ['日常陪伴', '主动关怀', '现代都市']
+const VariableChips = ({ onInsert }) => <div className="flex flex-wrap items-center gap-1 mt-1"><span className="text-[10px] text-obsidian/50">插入变量</span>{['user', 'call', 'char', 'stage'].map(key => <button key={key} type="button" onClick={() => onInsert(`{{${key}}}`)} className="rounded-full border border-plum/20 px-3 py-1.5 text-[10px] text-plum min-h-[44px]">{`{{${key}}}`}</button>)}</div>
 
 const SAMPLE_COVERS = [
   { label: '暖光系', src: '/holo-pack/assets/characters/mochi.png' },
@@ -163,6 +168,9 @@ export default function WorkshopPage() {
   const [relation, setRelation] = React.useState('')
   const [quote, setQuote] = React.useState('')
   const [extra, setExtra] = React.useState('')
+  const [tags, setTags] = React.useState(() => presetTags('年下'))
+  const [visibility, setVisibility] = React.useState('public')
+  const [tagSearch, setTagSearch] = React.useState('')
   const [outfit, setOutfit] = React.useState('')
   const [cast, setCast] = React.useState(DEFAULT_CAST)
   const [coverImage, setCoverImage] = React.useState('')
@@ -196,6 +204,7 @@ export default function WorkshopPage() {
   const [aiImageKind, setAiImageKind] = React.useState('cover')
   const [aiImageModel, setAiImageModel] = React.useState('agnes-image-2.5-flash')
   const [imagePromptNote, setImagePromptNote] = React.useState('')
+  const [imageStyles, setImageStyles] = React.useState([])
   const [aiImageBusy, setAiImageBusy] = React.useState(false)
   const [aiImageError, setAiImageError] = React.useState('')
   const [aiImageSuccess, setAiImageSuccess] = React.useState('')
@@ -232,6 +241,7 @@ export default function WorkshopPage() {
     const nextScale = nextType === '纯爱' ? '纯爱清水' : p.scale
     const nextStage = p.stage || '热恋确认'
     setType(nextType)
+    setTags(presetTags(nextType))
     setShowCustomArchetype(false)
     setCustomArchetypeLabel('')
     setName(p.name)
@@ -282,6 +292,9 @@ export default function WorkshopPage() {
 
     editorRevision.current += 1
     applyPreset('年下', '现代都市')
+    setVisibility('public')
+    setTagSearch('')
+    setImageStyles([])
     setPlayMode('长期陪伴')
     setPlayFlavor(PLAY_FLAVORS['长期陪伴'][0].id)
     setCustomFlavor('')
@@ -750,7 +763,7 @@ export default function WorkshopPage() {
         ratio,
         size,
         age: 25,
-        prompt: imagePromptNote.trim(),
+        prompt: [...imageStyles, imagePromptNote.trim()].filter(Boolean).join('，'),
         persona: buildAiPersonaContext(),
       })
       if (!stillCurrent()) return
@@ -827,6 +840,8 @@ export default function WorkshopPage() {
         cast,
         coverImage,
         authorName,
+        tags,
+        visibility,
         scenarioHook,
         scenarioGoal,
         bondMetrics,
@@ -1369,6 +1384,7 @@ export default function WorkshopPage() {
                     {type === '女性' ? '⑤ 代表台词（说话质感）' : type === '搞笑' ? '④ 高能台词示例（搞笑类型占比最高）' : preview.isAncient ? '④ 半文半白代表台词' : '④ 最戳的一句台词'}
                   </label>
                   <input value={quote} aria-invalid={validationAttempted && !quote.trim()} onChange={e => setQuote(e.target.value)} className={inputCls} placeholder="写一句最像他的话" />
+                  <VariableChips onInsert={token => setQuote(value => `${value}${token}`)} />
                 </div>
 
                 {type !== '女性' && (
@@ -1383,6 +1399,7 @@ export default function WorkshopPage() {
                       className={inputCls}
                       placeholder={type === '纯爱' ? '如：十一点催喝热牛奶、记得你不吃香菜' : '如：严禁代打、不查手机不限制社交'}
                     />
+                    <VariableChips onInsert={token => setExtra(value => `${value}${token}`)} />
                   </div>
                 )}
               </div>
@@ -1406,6 +1423,7 @@ export default function WorkshopPage() {
                     className="w-full rounded-xl bg-white border border-black/[0.08] px-3.5 py-2.5 text-xs text-obsidian outline-none focus:border-plum/50"
                     placeholder="如：冷战第 3 天，今晚下雨他拎着夜宵回来……"
                   />
+                  <VariableChips onInsert={token => setScenarioHook(value => `${value}${token}`)} />
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-obsidian/70 mb-1">通关核心目标</label>
@@ -2780,6 +2798,7 @@ export default function WorkshopPage() {
                     ))}
                   </select>
                 </label>
+                <div role="group" aria-label="画风预设" className="flex flex-wrap gap-1">{IMAGE_STYLES.map(style => <button key={style} type="button" aria-pressed={imageStyles.includes(style)} onClick={() => setImageStyles(old => old.includes(style) ? old.filter(x => x !== style) : [...old, style])} className={`chip text-[10px] ${imageStyles.includes(style) ? 'active' : ''}`}>{style}</button>)}</div>
                 <label className="block min-w-0 text-[11px] font-bold text-obsidian/65">
                   画风 / 画面补充词（可选）
                   <input
@@ -2827,6 +2846,8 @@ export default function WorkshopPage() {
             </section>
 
             <section className="rounded-2xl bg-white border border-black/[0.06] p-4 space-y-3">
+              <div><label className="text-xs font-bold" htmlFor="workshop-tag-search">角色标签 · {tags.length}/10</label>{tags.length >= 10 && <p className="text-[11px] text-rose-700" role="status">已达 10 个标签上限，取消已选标签后可更换</p>}<input id="workshop-tag-search" value={tagSearch} onChange={e => setTagSearch(e.target.value)} placeholder="搜索标签" className="mt-1 w-full rounded-xl border px-3 py-2 text-xs" />{Object.entries(TAG_GROUPS).map(([group, options]) => <div key={group} className="mt-2"><div className="text-[10px] text-obsidian/50">{group}</div><div className="flex flex-wrap gap-1 mt-1">{options.filter(tag => tag.includes(tagSearch.trim())).map(tag => <button key={tag} type="button" aria-pressed={tags.includes(tag)} disabled={tags.length >= 10 && !tags.includes(tag)} onClick={() => setTags(old => old.includes(tag) ? old.filter(x => x !== tag) : old.length < 10 ? [...old, tag] : old)} className={`chip text-[10px] disabled:opacity-40 disabled:cursor-not-allowed ${tags.includes(tag) ? 'active' : ''}`}>{tag}</button>)}</div></div>)}</div>
+              <fieldset><legend className="text-xs font-bold">可见度</legend>{[['public', '公开到广场'], ['unlisted', '仅链接/短码可见'], ['private', '仅自己可见']].map(([value, label]) => <label key={value} className="flex items-center gap-2 text-xs mt-2"><input type="radio" name="workshop-visibility" checked={visibility === value} onChange={() => setVisibility(value)} />{label}</label>)}</fieldset>
               <HumanVerification onToken={setPublishTurnstileToken} resetKey={publishChallengeKey} />
               <p className="text-xs text-obsidian/55">本地保存与发布状态分开显示；发布需登录并完成验证。</p>
               <button type="button" onClick={publishCard} disabled={publishing} className="btn-primary w-full min-h-[48px] px-4 py-3 text-sm disabled:opacity-60">{publishing ? '提交中…' : publishedId ? '已发布到广场 · 点击更新' : '发布至广场'}</button>

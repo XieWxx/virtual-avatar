@@ -5,6 +5,7 @@ import { AppShell, PageHead, SectionTitle } from '../components'
 import { CHARACTERS, getLiveMcpInfo } from '../data'
 import {
   getPublishedPersonas,
+  savePublishedPersona,
   getUnclaimedLegacyDrafts,
   claimLegacyDraft,
   discardUnclaimedLegacyDraft,
@@ -67,6 +68,8 @@ import {
 } from '../utils/apiClient'
 import SharePosterModal from '../components/SharePosterModal'
 import AppIcon from '../icons/AppIcon'
+import { COLLECTIONS_UPDATED_EVENT, getCollections, syncCollectionsFromApi, createCollection, updateCollection, deleteCollection, addPersonaToCollection, removePersonaFromCollection } from '../utils/collections'
+import { notify } from '../components/AppFeedbackContext'
 export { default as Workshop } from './WorkshopPage'
 
 /* ---------------- 我的 ---------------- */
@@ -122,6 +125,9 @@ export function Mine() {
   const [showToken, setShowToken] = React.useState(false)
   const [copiedField, setCopiedField] = React.useState('')
   const [myPersonas, setMyPersonas] = React.useState(() => getPublishedPersonas())
+  const [collections, setCollections] = React.useState(getCollections)
+  const [selectedCollection, setSelectedCollection] = React.useState('')
+  const [visibilityBusy, setVisibilityBusy] = React.useState('')
   const [personaRevision, setPersonaRevision] = React.useState(0)
   const [unclaimedDrafts, setUnclaimedDrafts] = React.useState(getUnclaimedLegacyDrafts)
   const [draftRecoveryDismissed, setDraftRecoveryDismissed] = React.useState(false)
@@ -373,6 +379,73 @@ export function Mine() {
       })
       .filter(Boolean)
   }, [myPersonas, personaRevision])
+
+  React.useEffect(() => {
+    let active = true
+    const load = () => {
+      const key = getSessionKey()
+      setCollections(getCollections())
+      if (getSessionToken()) syncCollectionsFromApi().then(items => {
+        if (active && key === getSessionKey()) setCollections(items)
+      }).catch(err => notify({ kind: 'error', message: err?.message || '同步收藏夹失败' }))
+    }
+    const localUpdate = () => setCollections(getCollections())
+    load()
+    window.addEventListener(COLLECTIONS_UPDATED_EVENT, localUpdate)
+    window.addEventListener(SESSION_CHANGED_EVENT, load)
+    return () => { active = false; window.removeEventListener(COLLECTIONS_UPDATED_EVENT, localUpdate); window.removeEventListener(SESSION_CHANGED_EVENT, load) }
+  }, [])
+  const manageCollection = async action => {
+    const selected = collections.find(item => item.id === selectedCollection)
+    if (action !== 'create' && !selected) return
+    if (action === 'delete' && !window.confirm(`确认删除「${selected.name}」？`)) return
+    let input
+    if (action !== 'delete') {
+      const name = window.prompt(action === 'create' ? '收藏夹名称（1-24 字）' : '重命名收藏夹', selected?.name || '')
+      if (name === null) return
+      if (name.trim().length < 1 || name.trim().length > 24) return notify({ kind: 'error', message: '名称需为 1-24 字' })
+      const moodTag = window.prompt('氛围标签（可选）', selected?.moodTag || '')
+      if (moodTag === null) return
+      const description = window.prompt('简介（可选）', selected?.description || '')
+      if (description === null) return
+      input = { name: name.trim(), moodTag: moodTag.trim(), description: description.trim() }
+    }
+    try {
+      if (action === 'create') { const item = await createCollection(input); if (item) setSelectedCollection(item.id) }
+      if (action === 'edit') await updateCollection(selected.id, input)
+      if (action === 'delete') { await deleteCollection(selected.id); setSelectedCollection('') }
+      setCollections(getCollections())
+      notify({ kind: 'success', message: action === 'delete' ? '收藏夹已删除' : '收藏夹已保存' })
+    } catch (err) { notify({ kind: 'error', message: err?.message || '收藏夹操作失败' }) }
+  }
+  const toggleCollectionPersona = async (collection, persona, add) => {
+    try {
+      if (add) await addPersonaToCollection(collection.id, persona.id)
+      else await removePersonaFromCollection(collection.id, persona.id)
+      setCollections(getCollections())
+      notify({ kind: 'success', message: add ? '已加入收藏夹' : '已移出收藏夹' })
+    } catch (err) { notify({ kind: 'error', message: err?.message || '操作失败' }) }
+  }
+  const changeVisibility = async (persona, visibility) => {
+    if (visibilityBusy || visibility === (persona.visibility || 'public')) return
+    setVisibilityBusy(persona.id)
+    try {
+      if (persona.auditStatus !== 'local_only' && getSessionToken() && online) {
+        await apiRequest(`/api/personas/${persona.id}/visibility`, { method: 'PATCH', body: { visibility } })
+        await syncPersonasFromApi()
+        setMyPersonas(getPublishedPersonas())
+      } else {
+        if (!savePublishedPersona({ ...persona, visibility })) throw new Error('本地保存失败')
+        setMyPersonas(getPublishedPersonas())
+      }
+      notify({ kind: 'success', message: '可见度已更新' })
+    } catch (err) { notify({ kind: 'error', message: err?.message || '可见度更新失败' }) }
+    finally { setVisibilityBusy('') }
+  }
+  const copyPersonaLink = async persona => {
+    try { await navigator.clipboard.writeText(`${window.location.origin}/app/char/${persona.id}`); notify({ kind: 'success', message: '分享链接已复制' }) }
+    catch { notify({ kind: 'error', message: '复制失败，请手动复制地址栏链接' }) }
+  }
 
   const handleUnsaveFavorite = async persona => {
     if (!persona?.id) return
@@ -901,11 +974,14 @@ export function Mine() {
                       {p.name} · {p.typeLabel}
                     </span>
                     <AuditBadge status={p.auditStatus} reason={p.auditReason} />
+                    <span className="rounded-full bg-white px-2 py-0.5 text-[10px]">{{ public: '公开', unlisted: '仅链接', private: '私密' }[p.visibility || 'public']}</span>
                   </div>
                   <div className="text-[11px] text-obsidian/55 truncate mt-0.5">{p.identity}</div>
                   {p.auditStatus === 'rejected' && p.auditReason && (
                     <div className="text-[11px] text-rose-600 mt-1">驳回原因：{p.auditReason}</div>
                   )}
+                  <div className="mt-2 flex flex-wrap items-center gap-1">{['public', 'unlisted', 'private'].map(value => <button key={value} type="button" disabled={visibilityBusy === p.id} aria-pressed={(p.visibility || 'public') === value} onClick={() => changeVisibility(p, value)} className={`min-h-[44px] rounded-lg border px-2 text-xs ${(p.visibility || 'public') === value ? 'bg-plum text-white' : 'bg-white'}`}>{{ public: '公开', unlisted: '仅链接', private: '私密' }[value]}</button>)}<button type="button" className="min-h-[44px] rounded-lg border px-2 text-xs" onClick={() => copyPersonaLink(p)}>复制分享链接</button></div>
+                  {p.visibility === 'unlisted' && <p className="mt-1 text-xs text-obsidian/60">不会进入广场列表，仅持有链接或短码可打开</p>}
                   <div className="flex items-center gap-2 mt-2">
                     <Link
                       to={`/app/char/${p.id}`}
@@ -948,7 +1024,9 @@ export function Mine() {
             </Link>
           </div>
 
-          {favoritePersonas.length === 0 ? (
+          <div className="mb-4 flex flex-wrap gap-2"><button type="button" className={`chip min-h-[44px] ${!selectedCollection ? 'active' : ''}`} aria-pressed={!selectedCollection} onClick={() => setSelectedCollection('')}>全部收藏（{favoritePersonas.length}）</button>{collections.map(item => <button key={item.id} type="button" className={`chip min-h-[44px] ${selectedCollection === item.id ? 'active' : ''}`} aria-pressed={selectedCollection === item.id} onClick={() => setSelectedCollection(item.id)}>{item.name} {item.moodTag}（{item.itemCount ?? item.personaIds?.length ?? 0}）</button>)}</div>
+          <div className="mb-4 flex flex-wrap gap-2"><button type="button" className="chip min-h-[44px]" onClick={() => manageCollection('create')}>新建收藏夹</button>{selectedCollection && <><button type="button" className="chip min-h-[44px]" onClick={() => manageCollection('edit')}>重命名 / 编辑</button><button type="button" className="chip min-h-[44px]" onClick={() => manageCollection('delete')}>删除收藏夹</button></>}</div>
+          {(selectedCollection ? favoritePersonas.filter(p => collections.find(item => item.id === selectedCollection)?.personaIds?.includes(p.id)) : favoritePersonas).length === 0 ? (
             <div className="rounded-2xl bg-surface p-5 text-xs text-obsidian/65 leading-relaxed flex flex-wrap items-center justify-between gap-3">
               <span>
                 还没有收藏的人设。在广场或角色详情页点一下「收藏」，喜欢的人设就会一直留在这里方便随时重温或试聊。
@@ -962,7 +1040,7 @@ export function Mine() {
             </div>
           ) : (
             <div className="grid sm:grid-cols-2 gap-3.5">
-              {favoritePersonas.map(p => (
+              {(selectedCollection ? favoritePersonas.filter(p => collections.find(item => item.id === selectedCollection)?.personaIds?.includes(p.id)) : favoritePersonas).map(p => (
                 <div key={p.id} className="rounded-2xl p-4 bg-surface border border-black/[0.05] flex items-center gap-3.5">
                   <div
                     className="w-14 h-14 rounded-xl overflow-hidden shrink-0 grid place-items-center text-white font-black"
@@ -988,6 +1066,7 @@ export function Mine() {
                       </span>
                     </div>
                     <div className="text-[11px] text-obsidian/55 truncate mt-0.5">{p.identity || p.tagline || '专属角色'}</div>
+                    <div className="mt-2 flex flex-wrap gap-2">{collections.map(item => <button key={item.id} type="button" className={`min-h-[44px] max-w-full rounded-full border px-3 py-1.5 text-xs whitespace-normal break-words ${item.personaIds?.includes(p.id) ? 'border-plum/40 bg-plum/10 text-plum font-semibold' : 'bg-white'}`} onClick={() => toggleCollectionPersona(item, p, !item.personaIds?.includes(p.id))}>{item.personaIds?.includes(p.id) ? `移出 ${item.name}` : `加入 ${item.name}`}</button>)}</div>
                     <div className="flex flex-wrap items-center gap-2 mt-2.5">
                       <Link
                         to={`/app/char/${p.id}`}

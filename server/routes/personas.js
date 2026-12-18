@@ -44,7 +44,24 @@ function validateBondReactionDeltas(reactions, bondSchema = []) {
 
 /** 公开卡片字段（前端卡片所需 + 短码 + 计数），绝不包含私人记忆与作者社媒 */
 export function toPublicCard(row, shortCode, reaction = {}) {
+  const profile = parseProfile(row)
+  const tags = cleanTags(profile.tags)
+  const prompt = typeof profile.compiledPrompt === 'string' && profile.compiledPrompt.trim()
+    ? profile.compiledPrompt
+    : [row.identity, profile.desc, profile.personality, profile.rules, profile.worldviewDetails].filter(value => typeof value === 'string').join('\n')
+  const chars = prompt.length
+  const cjkCount = (prompt.match(/[\u3400-\u9fff]/g) || []).length
+  const estimatedTokens = Math.ceil(cjkCount * 1.45 + (chars - cjkCount) * 0.38)
+  const featureBadges = ['可酒馆导入']
+  const hasContent = value => Array.isArray(value) ? value.length > 0 : (typeof value === 'string' ? value.trim().length > 0 : Boolean(value && typeof value === 'object' && Object.keys(value).length))
+  if (hasContent(profile.exampleDialogues)) featureBadges.push('含示例对话')
+  if (hasContent(profile.storyStarters)) featureBadges.push('含开场建议')
+  if (hasContent(profile.memories)) featureBadges.push('含记忆包')
+  if ([profile.lorebook, profile.worldviewDetails, profile.clues].some(hasContent)) featureBadges.push('含世界书')
+  if ([profile.bondSchema, profile.bondReactions].some(hasContent)) featureBadges.push('含规则表')
   return {
+    visibility: row.visibility || 'public',
+    tags, promptStats: { chars, estimatedTokens, tier: estimatedTokens <= 800 ? '轻量' : estimatedTokens <= 1800 ? '标准' : '精修长卡' }, featureBadges,
     id: row.id,
     name: row.name,
     age: row.age,
@@ -69,6 +86,10 @@ export function toPublicCard(row, shortCode, reaction = {}) {
   }
 }
 
+function cleanTags(tags) {
+  return [...new Set((Array.isArray(tags) ? tags : []).filter(tag => typeof tag === 'string').map(tag => tag.trim()).filter(Boolean).map(tag => tag.slice(0, 24)))].slice(0, 10)
+}
+
 function parseProfile(row) {
   try {
     return JSON.parse(row.profile_json)
@@ -80,6 +101,7 @@ function parseProfile(row) {
 /** 组装详情对象：完整 profile_json 展开 + 短码 + 计数 */
 export function toPublicPersona(row, shortCode, reaction = {}) {
   const profile = parseProfile(row)
+  const { promptStats, featureBadges } = toPublicCard(row, shortCode, reaction)
   const { privateMemories, private_memories, socialLinks, social_links, ...safeProfile } = profile
   return {
     id: row.id,
@@ -105,6 +127,10 @@ export function toPublicPersona(row, shortCode, reaction = {}) {
     publishedAt: row.published_at,
     auditStatus: row.audit_status,
     ...safeProfile,
+    visibility: row.visibility || 'public',
+    tags: cleanTags(profile.tags),
+    promptStats,
+    featureBadges,
   }
 }
 
@@ -114,7 +140,7 @@ function shortCodeOf(db, personaId) {
 }
 
 function assertPersonaVisible(row, user) {
-  if (row.audit_status !== 'approved' && row.author_user_id !== user?.userId && user?.role !== 'admin') {
+  if ((row.audit_status !== 'approved' || row.visibility === 'private') && row.author_user_id !== user?.userId && user?.role !== 'admin') {
     throw errors.notFound('角色不存在')
   }
 }
@@ -143,9 +169,11 @@ export function registerPersonaRoutes(router) {
     const q = String(ctx.query.q || '').trim()
     const limit = Math.min(MAX_LIMIT, Math.max(1, Number(ctx.query.limit) || DEFAULT_LIMIT))
     const offset = Math.max(0, Number(ctx.query.offset) || 0)
+    const includeTags = String(ctx.query.includeTags || '').split(',').map(tag => tag.trim()).filter(Boolean)
+    const excludeTags = String(ctx.query.excludeTags || '').split(',').map(tag => tag.trim()).filter(Boolean)
     const afterId = sort === 'id' ? String(ctx.query.afterId || '') : ''
 
-    const where = ["audit_status = 'approved'"]
+    const where = ["audit_status = 'approved'", "visibility = 'public'"]
     const params = []
 
     if (tab === 'official') {
@@ -176,30 +204,22 @@ export function registerPersonaRoutes(router) {
 
     const filter = where.join(' AND ')
     const userId = ctx.optionalUser()?.userId
-    const { snapshot, items } = ctx.db.tx(db => {
-      const snapshot = db.all(
-        `SELECT id, audit_status, source_type, name, age, category, play_mode, type_label,
-                identity, catchphrase, cover_image, is_custom_cover, grad, author_name, published_at
-         FROM personas WHERE ${filter} ORDER BY id ASC`,
-        ...params,
-      )
-      const rows = afterId
-        ? db.all(
-          `SELECT * FROM personas WHERE ${filter} AND id > ? ORDER BY id ASC LIMIT ?`,
-          ...params, afterId, limit,
-        )
-        : db.all(
-          `SELECT * FROM personas WHERE ${filter} ORDER BY ${orderBy} LIMIT ? OFFSET ?`,
-          ...params, limit, offset,
-        )
-      const items = rows.map(row => toPublicCard(row, shortCodeOf(db, row.id), reactionOf(db, userId, row.id)))
-      return { snapshot, items }
+    const { snapshot, items, total, tagCounts } = ctx.db.tx(db => {
+      const baseline = db.all(`SELECT * FROM personas WHERE ${filter} ORDER BY id ASC`, ...params)
+      const tagCounts = {}
+      const tagged = baseline.map(row => ({ row, tags: toPublicCard(row, '').tags }))
+      for (const { tags } of tagged) for (const tag of tags) tagCounts[tag] = (tagCounts[tag] || 0) + 1
+      const filtered = tagged.filter(({ tags }) => includeTags.every(tag => tags.includes(tag)) && !excludeTags.some(tag => tags.includes(tag)))
+      const snapshot = baseline.map(row => ({ id: row.id, auditStatus: row.audit_status, visibility: row.visibility, sourceType: row.source_type, name: row.name, age: row.age, category: row.category, playMode: row.play_mode, typeLabel: row.type_label, identity: row.identity, catchphrase: row.catchphrase, coverImage: row.cover_image, grad: row.grad, authorName: row.author_name, publishedAt: row.published_at, tags: toPublicCard(row, '').tags }))
+      const ids = new Set(filtered.map(({ row }) => row.id))
+      const ordered = db.all(`SELECT * FROM personas WHERE ${filter} ORDER BY ${orderBy}`, ...params)
+        .filter(row => ids.has(row.id) && (!afterId || row.id > afterId))
+      const page = afterId ? ordered.slice(0, limit) : ordered.slice(offset, offset + limit)
+      const items = page.map(row => toPublicCard(row, shortCodeOf(db, row.id), reactionOf(db, userId, row.id)))
+      return { snapshot, items, total: filtered.length, tagCounts }
     })
-    const catalogVersion = crypto.createHash('sha1')
-      .update(JSON.stringify(snapshot))
-      .digest('hex')
-
-    return { items, total: snapshot.length, catalogVersion }
+    const catalogVersion = crypto.createHash('sha1').update(JSON.stringify(snapshot)).digest('hex')
+    return { items, total, catalogVersion, tagCounts }
   })
 
   /* ---------- 2. 角色详情 ---------- */
@@ -250,6 +270,8 @@ export function registerPersonaRoutes(router) {
     const age = Number(payload.age)
     const playMode = String(payload.playMode || '')
     const category = String(payload.category || '').trim()
+    const visibility = payload.visibility === undefined ? 'public' : payload.visibility
+    if (!['public', 'unlisted', 'private'].includes(visibility)) throw errors.validation('visibility 无效')
 
     // 1) 必填字段与长度上限
     if (!name) throw errors.validation('角色名称不能为空')
@@ -274,7 +296,7 @@ export function registerPersonaRoutes(router) {
     const autoApprove = ctx.config.autoApproveCleanPublish && !pub.requireManualReview
     const auditStatus = autoApprove ? 'approved' : 'pending_review'
 
-    const profile = { ...payload }
+    const profile = { ...payload, tags: cleanTags(payload.tags) }
     delete profile.privateMemories
     delete profile.private_memories
     delete profile.socialLinks
@@ -283,10 +305,10 @@ export function registerPersonaRoutes(router) {
     const result = ctx.db.tx(() => {
       ctx.db.run(
         `INSERT INTO personas (
-           id, source_type, author_user_id, author_name, name, age, category, play_mode, type_label,
+           id, source_type, author_user_id, author_name, name, age, category, play_mode, type_label, visibility,
            identity, catchphrase, cover_image, is_custom_cover, grad, audit_status, audit_reason,
            machine_audit_json, profile_json, likes_count, saves_count, uses_count, published_at, updated_at
-         ) VALUES (?, 'user_custom', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, 0, 0, 0, ?, ?)`,
+         ) VALUES (?, 'user_custom', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, 0, 0, 0, ?, ?)`,
         personaId,
         user.userId,
         String(payload.authorName || user.user.nickname || '匿名创作者').slice(0, 24),
@@ -295,6 +317,7 @@ export function registerPersonaRoutes(router) {
         category,
         playMode,
         String(payload.typeLabel || ''),
+        visibility,
         String(payload.identity || ''),
         String(payload.catch || payload.catchphrase || ''),
         String(payload.coverImage || ''),
@@ -332,6 +355,8 @@ export function registerPersonaRoutes(router) {
 
     const payload = ctx.body || {}
     await requireHumanVerification(ctx)
+    const visibility = payload.visibility === undefined ? row.visibility : payload.visibility
+    if (!['public', 'unlisted', 'private'].includes(visibility)) throw errors.validation('visibility 无效')
     const name = String(payload.name || row.name).trim()
     const age = Number(payload.age ?? row.age)
     const playMode = String(payload.playMode || row.play_mode)
@@ -350,6 +375,7 @@ export function registerPersonaRoutes(router) {
     if (!audit.passed) throw errors.moderation('机审未通过，请修改后重新提交', audit.reasons)
 
     const profile = { ...parseProfile(row), ...payload }
+    profile.tags = cleanTags(profile.tags)
     delete profile.privateMemories
     delete profile.private_memories
     delete profile.socialLinks
@@ -365,7 +391,7 @@ export function registerPersonaRoutes(router) {
       ctx.db.run(
         `UPDATE personas SET name = ?, age = ?, play_mode = ?, category = ?, type_label = ?, identity = ?,
            catchphrase = ?, cover_image = ?, is_custom_cover = ?, grad = ?, audit_status = ?,
-           machine_audit_json = ?, profile_json = ?, updated_at = ?
+           machine_audit_json = ?, profile_json = ?, visibility = ?, updated_at = ?
          WHERE id = ?`,
         name,
         age,
@@ -380,6 +406,7 @@ export function registerPersonaRoutes(router) {
         nextStatus,
         JSON.stringify(audit),
         JSON.stringify(profile),
+        visibility,
         now,
         row.id,
       )
@@ -396,6 +423,19 @@ export function registerPersonaRoutes(router) {
 
     const updated = ctx.db.get('SELECT * FROM personas WHERE id = ?', row.id)
     return { persona: toPublicPersona(updated, shortCodeOf(ctx.db, row.id)), auditStatus: nextStatus }
+  })
+
+  router.patch('/api/personas/:id/visibility', ctx => {
+    const user = ctx.resolveUser()
+    const row = ctx.db.get('SELECT * FROM personas WHERE id = ?', ctx.params.id)
+    if (!row) throw errors.notFound('角色不存在')
+    if (row.source_type !== 'user_custom') throw errors.forbidden('内置角色不可修改', 'BUILTIN_PERSONA_READONLY')
+    if (row.author_user_id !== user.userId && user.role !== 'admin') throw errors.forbidden('只能修改自己创作的角色', 'NOT_PERSONA_OWNER')
+    const visibility = ctx.body?.visibility
+    if (!['public', 'unlisted', 'private'].includes(visibility)) throw errors.validation('visibility 无效')
+    ctx.db.run('UPDATE personas SET visibility=?, updated_at=? WHERE id=?', visibility, new Date().toISOString(), row.id)
+    const updated = ctx.db.get('SELECT * FROM personas WHERE id = ?', row.id)
+    return { persona: toPublicPersona(updated, shortCodeOf(ctx.db, row.id), reactionOf(ctx.db, user.userId, row.id)), visibility }
   })
 
   router.delete('/api/personas/:id', async (ctx) => {
@@ -416,6 +456,7 @@ export function registerPersonaRoutes(router) {
       ctx.db.run('DELETE FROM unread_inbox WHERE persona_id = ?', row.id)
       ctx.db.run('DELETE FROM auto_story_states WHERE persona_id = ?', row.id)
       ctx.db.run('DELETE FROM reports WHERE persona_id = ?', row.id)
+      ctx.db.run('DELETE FROM user_collection_items WHERE persona_id = ?', row.id)
       ctx.db.run('DELETE FROM personas WHERE id = ?', row.id)
     })
 
@@ -532,7 +573,7 @@ export function registerPersonaRoutes(router) {
     const row = ctx.db.get(
       `SELECT p.*, s.code AS short_code FROM short_codes s
          JOIN personas p ON p.id = s.persona_id
-        WHERE s.code = ? AND p.audit_status = 'approved'`,
+        WHERE s.code = ? AND p.audit_status = 'approved' AND p.visibility IN ('public', 'unlisted')`,
       code,
     )
     if (!row) throw errors.notFound('短码不存在或对应角色未过审')
@@ -542,6 +583,8 @@ export function registerPersonaRoutes(router) {
 
     const persona = {
       id: row.id,
+      visibility: row.visibility || 'public',
+      tags: cleanTags(profile.tags),
       name: row.name,
       age: row.age,
       category: row.category,

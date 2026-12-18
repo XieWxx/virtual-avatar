@@ -34,6 +34,8 @@ import {
   SESSION_CHANGED_EVENT, SESSION_TOKEN_KEY, USER_INFO_KEY,
 } from '../utils/apiClient'
 import AppIcon from '../icons/AppIcon'
+import { COLLECTIONS_UPDATED_EVENT, getCollections, syncCollectionsFromApi, createCollection, addPersonaToCollection, removePersonaFromCollection } from '../utils/collections'
+import { notify } from '../components/AppFeedbackContext'
 import { useRequireAuth } from '../components/AuthDialog'
 import ReportModal from '../components/ReportModal'
 import { getPrivateMemories, syncPrivateMemories, PRIVATE_MEMORIES_EVENT } from '../utils/privateMemories'
@@ -42,6 +44,7 @@ import {
   RULE_TOGGLE_OPTIONS,
   OOC_COMMANDS,
   applyRuleTogglesToPrompt,
+  applyPromptVariables,
   buildSillyTavernCardV2,
   downloadJsonFile,
   estimatePromptStats,
@@ -83,6 +86,13 @@ const soft = { color: '#080909' }
 const muted = { color: 'rgba(8,9,9,.55)' }
 
 export default function DetailPage() {
+  const [promptVariables, setPromptVariables] = React.useState({ user: '', call: '', stage: '' })
+  const [includeExportAid, setIncludeExportAid] = React.useState(true)
+  const [collections, setCollections] = React.useState(getCollections)
+  const [collectionOpen, setCollectionOpen] = React.useState(false)
+  const [collectionName, setCollectionName] = React.useState('')
+  const [collectionMood, setCollectionMood] = React.useState('')
+  const [collectionBusy, setCollectionBusy] = React.useState(false)
   const { id } = useParams()
   const nav = useNavigate()
   const requireAuth = useRequireAuth()
@@ -181,6 +191,12 @@ export default function DetailPage() {
       const nextKey = getSessionKey()
       if (nextKey === lastSessionKey) return
       lastSessionKey = nextKey
+      setPromptVariables({ user: '', call: '', stage: '' })
+      setIncludeExportAid(true)
+      setCollectionOpen(false)
+      setCollectionName('')
+      setCollectionMood('')
+      setCollections([])
       setLocationContext(getLocationContext())
       shortCodeRequest.current += 1
       setShortCodeHint('')
@@ -244,6 +260,11 @@ export default function DetailPage() {
   }, [id])
 
   React.useEffect(() => {
+    setPromptVariables({ user: '', call: '', stage: '' })
+    setIncludeExportAid(true)
+    setCollectionOpen(false)
+    setCollectionName('')
+    setCollectionMood('')
     setBriefingTab('story')
     setDetailTab('profile')
     setPosition(0)
@@ -414,14 +435,17 @@ export default function DetailPage() {
     () => getPrivateMemories(c),
     [c, memoryRevision, sessionKey]
   )
-  const storyStarters = React.useMemo(() => getStoryStarters(c), [c])
+  const storyStarters = React.useMemo(() => getStoryStarters(c).map(s => applyPromptVariables(s, c, promptVariables)), [c, promptVariables])
   const rawPrompt = React.useMemo(
     () => buildCharacterPrompt(c, position, bond, selectedBondMember, c.playMode === '长期陪伴' ? formatLocationContext(locationContext) : ''),
     [c, position, bond, selectedBondMember, locationContext]
   )
   const fullPrompt = React.useMemo(
-    () => applyRuleTogglesToPrompt(rawPrompt, c, ruleToggles),
-    [rawPrompt, c, ruleToggles]
+    () => {
+      const text = applyPromptVariables(applyRuleTogglesToPrompt(rawPrompt, c, ruleToggles), c, promptVariables)
+      return includeExportAid ? `${text}\n\n【开场建议】\n${storyStarters.join('\n')}\n\n【OOC 急救指令】\n${OOC_COMMANDS.slice(0, 2).map(item => applyPromptVariables(item.command, c, promptVariables)).join('\n')}` : text
+    },
+    [rawPrompt, c, ruleToggles, promptVariables, includeExportAid, storyStarters]
   )
   const promptStats = React.useMemo(() => estimatePromptStats(fullPrompt), [fullPrompt])
   const mcpJson = React.useMemo(() => buildMcpConfigJson(c), [c, liveMcpInfo])
@@ -500,6 +524,54 @@ export default function DetailPage() {
     setTimeout(() => setCopiedAll(false), 1800)
   }
 
+  React.useEffect(() => {
+    let active = true
+    const load = () => {
+      const key = getSessionKey()
+      setCollections(getCollections())
+      if (getSessionToken()) syncCollectionsFromApi().then(items => {
+        if (active && key === getSessionKey()) setCollections(items)
+      }).catch(() => {})
+    }
+    const localUpdate = () => setCollections(getCollections())
+    load()
+    window.addEventListener(COLLECTIONS_UPDATED_EVENT, localUpdate)
+    window.addEventListener(SESSION_CHANGED_EVENT, load)
+    return () => { active = false; window.removeEventListener(COLLECTIONS_UPDATED_EVENT, localUpdate); window.removeEventListener(SESSION_CHANGED_EVENT, load) }
+  }, [id])
+
+  const changeCollection = async (collection, add) => {
+    if (collectionBusy || !canUsePersona()) return
+    setCollectionBusy(true)
+    try {
+      if (add) await addPersonaToCollection(collection.id, c.id)
+      else await removePersonaFromCollection(collection.id, c.id)
+      setCollections(getCollections())
+      await fetchPersonaDetailFromApi(id)
+      refreshView()
+      notify({ kind: 'success', message: add ? `已加入「${collection.name}」` : `已移出「${collection.name}」` })
+    } catch (err) { notify({ kind: 'error', message: err?.message || '收藏夹操作失败' }) }
+    finally { setCollectionBusy(false) }
+  }
+  const quickCreateCollection = async event => {
+    event.preventDefault()
+    const name = collectionName.trim()
+    if (name.length < 1 || name.length > 24) return notify({ kind: 'error', message: '收藏夹名称需为 1-24 字' })
+    setCollectionBusy(true)
+    try {
+      const collection = await createCollection({ name, moodTag: collectionMood.trim() })
+      if (!collection) throw new Error('创建失败，请重试')
+      await addPersonaToCollection(collection.id, c.id)
+      setCollections(getCollections())
+      setCollectionName('')
+      setCollectionMood('')
+      await fetchPersonaDetailFromApi(id)
+      refreshView()
+      notify({ kind: 'success', message: `已创建「${name}」并加入角色` })
+    } catch (err) { notify({ kind: 'error', message: err?.message || '创建收藏夹失败' }) }
+    finally { setCollectionBusy(false) }
+  }
+
   const handleToggleSave = async () => {
     if (!canUsePersona() || savingFavorite) return
     setSavingFavorite(true)
@@ -514,6 +586,7 @@ export default function DetailPage() {
     if (!canUsePersona()) return
     const cardPayload = buildSillyTavernCardV2(c, {
       prompt: fullPrompt,
+      variables: promptVariables,
       activePos,
       author: c.authorName || '管我一下共创',
     })
@@ -629,7 +702,12 @@ export default function DetailPage() {
                 <AppIcon name={c.savedByMe ? 'selected' : 'collection'} size={15} />
                 {c.savedByMe ? `已收藏 · ${c.savesCount ?? 1}` : `收藏角色${c.savesCount ? ` · ${c.savesCount}` : ''}`}
               </button>
+              <button type="button" className="detail-secondary-action min-h-[44px]" aria-expanded={collectionOpen} onClick={() => setCollectionOpen(v => !v)}>加入收藏夹</button>
             </div>
+            {collectionOpen && <div className="mt-3 rounded-2xl border border-black/10 bg-white p-4 shadow-lg" role="group" aria-label="选择收藏夹">
+              <div className="space-y-2">{collections.map(collection => <label key={collection.id} className="flex min-h-[44px] items-center gap-3 text-sm"><input type="checkbox" disabled={collectionBusy} checked={(collection.personaIds || []).includes(c.id)} onChange={event => changeCollection(collection, event.target.checked)} />{collection.name}{collection.moodTag && <span className="text-obsidian/55">{collection.moodTag}</span>}</label>)}</div>
+              <form onSubmit={quickCreateCollection} className="mt-3 flex flex-wrap gap-2"><input aria-label="新收藏夹名称" className="min-h-[44px] w-full min-w-0 rounded-lg border px-3 sm:w-auto sm:flex-1" maxLength={24} value={collectionName} onChange={event => setCollectionName(event.target.value)} placeholder="新收藏夹名称（1-24 字）" /><input aria-label="心情标签" className="min-h-[44px] w-full min-w-0 rounded-lg border px-3 sm:w-auto sm:flex-1" value={collectionMood} onChange={event => setCollectionMood(event.target.value)} placeholder="心情标签（可选）" /><button type="submit" disabled={collectionBusy} className="min-h-[44px] w-full rounded-lg bg-obsidian px-4 text-white sm:w-auto">快速新建并加入</button></form>
+            </div>}
           </div>
         </section>
 
@@ -1776,6 +1854,11 @@ export default function DetailPage() {
 
             {/* 5. 完整设定预览 + 主操作 */}
             <section className="rounded-3xl p-6 md:p-7" style={{ background: '#fff', border: '1px solid rgba(8,9,9,.06)' }}>
+              <div className="mb-4 rounded-2xl bg-[#f6f4fc] p-3" aria-label="带走前变量替换">
+                <div className="text-xs font-bold mb-2">带走前变量替换</div>
+                <div className="grid gap-2 sm:grid-cols-3">{[['user', '你的名字'], ['call', '希望他怎么叫你'], ['stage', '当前关系阶段']].map(([key, label]) => <label key={key} className="text-xs">{label} <input className="mt-1 w-full rounded-lg border p-2" value={promptVariables[key]} onChange={event => setPromptVariables(prev => ({ ...prev, [key]: event.target.value }))} placeholder={`{{${key}}}`} /></label>)}</div>
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2"><label className="text-xs"><input type="checkbox" checked={includeExportAid} onChange={event => setIncludeExportAid(event.target.checked)} /> 导出时附带开场建议与 OOC 急救指令</label><button type="button" className="min-h-[44px] rounded-lg border border-black/10 bg-white px-3 py-1.5 text-xs font-medium" onClick={() => setPromptVariables({ user: '', call: '', stage: '' })}>还原默认</button></div>
+              </div>
               <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
                 <div className="flex flex-wrap items-center gap-2">
                   <div className="text-xs font-bold tracking-widest" style={{ color: '#8b84b8' }}>
