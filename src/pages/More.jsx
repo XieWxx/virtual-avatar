@@ -9,6 +9,9 @@ import {
   claimLegacyDraft,
   discardUnclaimedLegacyDraft,
   deletePersonaViaApi,
+  findCharacterById,
+  getApiPersonaItems,
+  reactPersonaViaApi,
   migrateLegacyLocalDrafts,
   syncPersonasFromApi,
   PERSONAS_UPDATED_EVENT,
@@ -109,12 +112,17 @@ function AuditBadge({ status, reason }) {
 
 export function Mine() {
   const [searchParams, setSearchParams] = useSearchParams()
-  const sections = ['overview', 'submissions', 'achievements', 'memories', 'settings']
+  const sections = ['overview', 'submissions', 'favorites', 'achievements', 'memories', 'settings']
   const [section, setSection] = React.useState(() => sections.includes(searchParams.get('section')) ? searchParams.get('section') : 'overview')
   const selectSection = next => { setSection(next); setSearchParams({ section: next }) }
+  React.useEffect(() => {
+    const param = searchParams.get('section')
+    if (param && sections.includes(param) && param !== section) setSection(param)
+  }, [searchParams])
   const [showToken, setShowToken] = React.useState(false)
   const [copiedField, setCopiedField] = React.useState('')
   const [myPersonas, setMyPersonas] = React.useState(() => getPublishedPersonas())
+  const [personaRevision, setPersonaRevision] = React.useState(0)
   const [unclaimedDrafts, setUnclaimedDrafts] = React.useState(getUnclaimedLegacyDrafts)
   const [draftRecoveryDismissed, setDraftRecoveryDismissed] = React.useState(false)
   const [draftRecoveryError, setDraftRecoveryError] = React.useState('')
@@ -167,6 +175,7 @@ export function Mine() {
     setCurrentUser(user)
     setSocialLinks(user?.socialLinks || {})
     setMyPersonas(nextPersonas)
+    setPersonaRevision(v => v + 1)
     setSocialHint('')
     return true
   }, [])
@@ -179,6 +188,7 @@ export function Mine() {
     const sync = () => {
       setMyPersonas(getPublishedPersonas())
       setUnclaimedDrafts(getUnclaimedLegacyDrafts())
+      setPersonaRevision(v => v + 1)
     }
     const syncBonds = () => setBondRevision(v => v + 1)
     const syncAchievements = () => setAchievementRevision(v => v + 1)
@@ -248,6 +258,7 @@ export function Mine() {
         .then(() => {
           if (!isCurrent()) return
           setMyPersonas(getPublishedPersonas())
+          setPersonaRevision(v => v + 1)
           setBondRevision(v => v + 1)
           setAchievementRevision(v => v + 1)
           setLiveMcp(getLiveMcpInfo())
@@ -327,6 +338,50 @@ export function Mine() {
     () => getPrivateMemoryCharacters([...myPersonas, ...CHARACTERS]),
     [myPersonas, bondRevision, memoryRevision]
   )
+
+  const favoritePersonas = React.useMemo(() => {
+    const apiItems = getApiPersonaItems()
+    const apiById = new Map(apiItems.filter(item => item?.id).map(item => [item.id, item]))
+    const mineById = new Map(myPersonas.filter(item => item?.id).map(item => [item.id, item]))
+    const baseById = new Map(CHARACTERS.filter(item => item?.id).map(item => [item.id, item]))
+    const orderedIds = []
+    const seen = new Set()
+    for (const item of [...apiItems, ...myPersonas, ...CHARACTERS]) {
+      if (!item?.id || seen.has(item.id)) continue
+      seen.add(item.id)
+      orderedIds.push(item.id)
+    }
+
+    return orderedIds
+      .map(id => {
+        const apiItem = apiById.get(id)
+        const mineItem = mineById.get(id)
+        const baseItem = baseById.get(id)
+        const isSaved = apiItem && apiItem.savedByMe !== undefined
+          ? Boolean(apiItem.savedByMe)
+          : mineItem && mineItem.savedByMe !== undefined
+          ? Boolean(mineItem.savedByMe)
+          : Boolean(baseItem?.savedByMe)
+        if (!isSaved) return null
+        const hydrated = findCharacterById(id) || (!apiItem?.isReactionStub ? apiItem : null) || mineItem || baseItem
+        if (!hydrated) return null
+        return {
+          ...hydrated,
+          savedByMe: true,
+          savesCount: Number(apiItem?.savesCount ?? mineItem?.savesCount ?? hydrated.savesCount ?? 0),
+        }
+      })
+      .filter(Boolean)
+  }, [myPersonas, personaRevision])
+
+  const handleUnsaveFavorite = async persona => {
+    if (!persona?.id) return
+    try {
+      await reactPersonaViaApi(persona.id, 'save', false, persona)
+    } catch {
+      // reactPersonaViaApi handles offline fallback and state event dispatch
+    }
+  }
 
   const firstUnlockedByChar = React.useMemo(() => {
     const map = {}
@@ -598,7 +653,7 @@ export function Mine() {
       <PageHead title="我的" subtitle="你的角色、记忆与创作" />
 
       <nav role="tablist" aria-label="我的分区" className="mb-5 flex gap-1 overflow-x-auto rounded-2xl bg-white border border-black/[0.06] p-1">
-        {[['overview', '总览'], ['submissions', '我的投稿'], ['achievements', '成就墙'], ['memories', '记忆本'], ['settings', '设置']].map(([id, label], index, all) => (
+        {[['overview', '总览'], ['submissions', '我的投稿'], ['favorites', '我的收藏'], ['achievements', '成就墙'], ['memories', '记忆本'], ['settings', '设置']].map(([id, label], index, all) => (
           <button key={id} type="button" role="tab" aria-selected={section === id} aria-controls={`mine-panel-${id}`} tabIndex={section === id ? 0 : -1} className={`min-h-[44px] min-w-[88px] rounded-xl px-3 text-sm font-bold whitespace-nowrap ${section === id ? 'bg-obsidian text-white' : 'text-obsidian/60'}`} onClick={() => selectSection(id)} onKeyDown={e => { const i = e.key === 'ArrowRight' ? (index + 1) % all.length : e.key === 'ArrowLeft' ? (index - 1 + all.length) % all.length : e.key === 'Home' ? 0 : e.key === 'End' ? all.length - 1 : -1; if (i >= 0) { e.preventDefault(); selectSection(all[i][0]) } }}>{label}</button>
         ))}
       </nav>
@@ -670,11 +725,12 @@ export function Mine() {
         仅当你授权外部客户端接入专属 MCP / Skill 时同步记忆与成就；私人记忆仅本人可见，绝不进入公开广场。
       </div>
 
-      {section === 'overview' && <div className="grid md:grid-cols-3 gap-4 mb-8">
+      {section === 'overview' && <div className="grid md:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
         {[
           ['已解锁心动成就', `${unlockedAchs.length} 枚`, `共 ${allAchievements.length} 枚图鉴`],
           ['专属角色羁绊档案', `${evolvedBonds.length} 个`, '外部 MCP 静默读写中'],
           ['我创作 / 发布的人设', `${myPersonas.length} 个`, '已同步至共创广场瀑布流'],
+          ['我收藏的人设', `${favoritePersonas.length} 个`, '随时在详情或试聊重温'],
         ].map(([t, n, sub]) => (
           <div key={t} className="bg-white rounded-3xl p-6 border border-black/[0.06]">
             <div className="text-sm text-obsidian/50">{t}</div>
@@ -876,6 +932,89 @@ export function Mine() {
               </div>
             ))}
           </div>
+        </div>
+      )}
+
+      {/* 我的收藏 */}
+      {section === 'favorites' && (
+        <div className="bg-white rounded-3xl border border-black/[0.06] p-6 mb-8">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+            <div className="inline-flex items-center gap-2 text-lg font-bold text-obsidian">
+              <AppIcon name="collect" size={18} className="text-plum" />
+              我的收藏 · {favoritePersonas.length}
+            </div>
+            <Link to="/app" className="chip !py-2 min-h-[44px] inline-flex items-center gap-1">
+              去发现广场逛逛 <AppIcon name="right" size={12} />
+            </Link>
+          </div>
+
+          {favoritePersonas.length === 0 ? (
+            <div className="rounded-2xl bg-surface p-5 text-xs text-obsidian/65 leading-relaxed flex flex-wrap items-center justify-between gap-3">
+              <span>
+                还没有收藏的人设。在广场或角色详情页点一下「收藏」，喜欢的人设就会一直留在这里方便随时重温或试聊。
+              </span>
+              <Link
+                to="/app"
+                className="min-h-[44px] px-4 py-2 rounded-full bg-obsidian text-white text-xs font-bold inline-flex items-center gap-1 shrink-0"
+              >
+                去发现广场逛逛 →
+              </Link>
+            </div>
+          ) : (
+            <div className="grid sm:grid-cols-2 gap-3.5">
+              {favoritePersonas.map(p => (
+                <div key={p.id} className="rounded-2xl p-4 bg-surface border border-black/[0.05] flex items-center gap-3.5">
+                  <div
+                    className="w-14 h-14 rounded-xl overflow-hidden shrink-0 grid place-items-center text-white font-black"
+                    style={{ background: p.grad }}
+                  >
+                    {p.coverImage ? (
+                      <img
+                        src={p.coverImage}
+                        alt={p.name}
+                        className={p.isCustomCover ? 'w-full h-full object-cover' : 'w-full h-full object-contain p-1'}
+                      />
+                    ) : (
+                      (p.name || '角').slice(0, 1)
+                    )}
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="font-bold text-sm text-obsidian truncate flex items-center gap-2">
+                      <span className="truncate">
+                        {p.name} · {p.typeLabel || p.category || '人设'}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-lavender text-plum shrink-0">
+                        {p.savesCount || 0} 收藏
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-obsidian/55 truncate mt-0.5">{p.identity || p.tagline || '专属角色'}</div>
+                    <div className="flex flex-wrap items-center gap-2 mt-2.5">
+                      <Link
+                        to={`/app/char/${p.id}`}
+                        className="min-h-[44px] px-3.5 py-2 rounded-full bg-obsidian text-white text-[11px] font-bold hover:opacity-90 inline-flex items-center"
+                      >
+                        详情与开本
+                      </Link>
+                      <Link
+                        to={`/app/chat/${p.id}`}
+                        className="min-h-[44px] px-3.5 py-2 rounded-full bg-lavender text-plum text-[11px] font-bold hover:opacity-85 inline-flex items-center"
+                      >
+                        试聊
+                      </Link>
+                      <button
+                        type="button"
+                        onClick={() => handleUnsaveFavorite(p)}
+                        className="ml-auto min-h-[44px] px-3 py-2 rounded-full border border-black/[0.08] bg-white text-[11px] text-obsidian/70 hover:text-rose-600 hover:border-rose-200 font-semibold inline-flex items-center gap-1"
+                        title="从我的收藏中移除"
+                      >
+                        <AppIcon name="delete" size={12} /> 取消收藏
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 

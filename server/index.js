@@ -18,6 +18,7 @@ import { registerAchievementRoutes } from './routes/achievements.js'
 import { registerWorldClockRoutes } from './routes/worldClock.js'
 import { registerMcpStatusRoutes } from './routes/mcpStatus.js'
 import { registerAdminRoutes } from './routes/admin.js'
+import { registerAiRoutes } from './routes/ai.js'
 import { registerMcpTransport } from './mcp/transport.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -79,6 +80,7 @@ export function createApp(overrides = {}) {
   registerWorldClockRoutes(router)
   registerMcpStatusRoutes(router)
   registerAdminRoutes(router)
+  registerAiRoutes(router)
   registerMcpTransport(router, { db: () => service })
 
   const server = http.createServer(async (req, res) => {

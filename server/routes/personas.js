@@ -227,7 +227,7 @@ export function registerPersonaRoutes(router) {
       user.userId,
     )
     const items = rows.map((row) => ({
-      ...toPublicCard(row, shortCodeOf(ctx.db, row.id)),
+      ...toPublicCard(row, shortCodeOf(ctx.db, row.id), reactionOf(ctx.db, user.userId, row.id)),
       auditStatus: row.audit_status,
       auditReason: row.audit_reason,
       machineAudit: (() => {

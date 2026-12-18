@@ -23,6 +23,8 @@ import { loadConfig } from '../server/config.js'
 import { seed } from '../server/db/seed.js'
 import { emit, subscriberCount } from '../server/services/mcpEvents.js'
 import { getWorldState } from '../server/services/worldClock.js'
+import { assertSafeRemoteImageUrl } from '../server/routes/ai.js'
+import { RULES, resetRateLimits } from '../server/middleware/rateLimit.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT_DIR = path.resolve(__dirname, '..')
@@ -1038,6 +1040,313 @@ async function testP1SessionIsolation(api, app, baseUrl, accounts, personaId) {
   })
 }
 
+async function test9_aiProxy() {
+  section('9. 服务端 AI 代理（agnes-ai.cn）状态、文本/生图、风控与 SSRF 防护验证')
+
+  const validPngBytes = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+    0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+    0x89,
+  ])
+  const validPngB64 = validPngBytes.toString('base64')
+  const SECRET_KEY = 'test-secret-agnes-key-987654'
+
+  await check('assertSafeRemoteImageUrl 拦截内网/本地/HTTP/凭证 URL 并放行公网 HTTPS', async () => {
+    assert.equal(assertSafeRemoteImageUrl('https://cdn.example.com/a.png'), 'https://cdn.example.com/a.png')
+    for (const badUrl of [
+      'http://cdn.example.com/a.png',
+      'https://localhost/a.png',
+      'https://127.0.0.1/a.png',
+      'https://169.254.169.254/latest/meta-data',
+      'https://10.0.0.1/a.png',
+      'https://192.168.1.1/a.png',
+      'https://user:pass@cdn.example.com/a.png',
+    ]) {
+      assert.throws(() => assertSafeRemoteImageUrl(badUrl), (err) => err?.code === 'AI_INVALID_IMAGE_URL')
+    }
+  })
+
+  // 1) 未配置 AGNES_API_KEY 的降级行为
+  const unconfiguredDir = fs.mkdtempSync(path.join('/tmp', 'guanwo-ai-off-'))
+  const unconfiguredApp = createApp({
+    config: loadConfig({
+      dbPath: path.join(unconfiguredDir, 'verify.sqlite'),
+      uploadsDir: path.join(unconfiguredDir, 'uploads'),
+      port: 0,
+      host: '127.0.0.1',
+      logRequests: false,
+      allowDemoFallback: true,
+      agnesApiKey: '',
+    }),
+  })
+  seed(unconfiguredApp.db, unconfiguredApp.config)
+  try {
+    resetRateLimits()
+    await new Promise((resolve) => unconfiguredApp.server.listen(0, '127.0.0.1', resolve))
+    const unconfBase = `http://127.0.0.1:${unconfiguredApp.server.address().port}`
+    const unconfApi = makeClient(unconfBase)
+
+    await check('未配置 AGNES_API_KEY 时 status 返回 configured=false 且生成接口返回 503', async () => {
+      const st = await unconfApi.get('/api/ai/status')
+      assert.equal(st.status, 200)
+      assert.equal(st.body.configured, false)
+      assert.ok(!st.text.includes('AGNES_API_KEY=') && !st.text.includes('agnesApiKey'))
+
+      const txt = await unconfApi.post('/api/ai/workshop-assist', {
+        persona: { name: '林栖', age: 26, category: '学长' },
+      })
+      assert.equal(txt.status, 503)
+      assert.equal(txt.body.error?.code || txt.body.code, 'AI_NOT_CONFIGURED')
+
+      const img = await unconfApi.post('/api/ai/generate-image', {
+        kind: 'cover',
+        persona: { name: '林栖', age: 26 },
+      })
+      assert.equal(img.status, 503)
+      assert.equal(img.body.error?.code || img.body.code, 'AI_NOT_CONFIGURED')
+    })
+  } finally {
+    await unconfiguredApp.close()
+    fs.rmSync(unconfiguredDir, { recursive: true, force: true })
+  }
+
+  // 2) 已配置 AGNES_API_KEY（使用隔离 mock agnesFetch）
+  let mockScenario = 'normal'
+  let formatFallbackStep = 0
+  const configuredDir = fs.mkdtempSync(path.join('/tmp', 'guanwo-ai-on-'))
+  const mockAgnesFetch = async (url, init = {}) => {
+    const reqUrl = String(url)
+    if (reqUrl.endsWith('/chat/completions')) {
+      const payload = JSON.parse(init.body || '{}')
+      if (mockScenario === 'upstream_secret_error') {
+        return new Response(`Upstream error with Bearer ${SECRET_KEY} failed`, { status: 500 })
+      }
+      if (mockScenario === 'format_fallback') {
+        formatFallbackStep += 1
+        if (formatFallbackStep === 1) {
+          assert.ok(payload.response_format)
+          return new Response(JSON.stringify({ error: { message: 'Unsupported parameter: response_format' } }), { status: 400 })
+        }
+        assert.equal(payload.response_format, undefined)
+      }
+      if (mockScenario === 'output_banned') {
+        return new Response(JSON.stringify({
+          choices: [{
+            message: {
+              content: JSON.stringify({
+                dialogues: [{ user: '你好', ai: '来加微信私聊吧' }],
+                openers: ['今天天气真好。'],
+              }),
+            },
+          }],
+        }), { status: 200 })
+      }
+      return new Response(JSON.stringify({
+        choices: [{
+          message: {
+            content: JSON.stringify({
+              dialogues: [
+                { user: '这么晚还在改图纸？', ai: '「先别说话，过来把桌面那杯热美式端过去。」' },
+                { user: '我怕打扰你休息。', ai: '「你站在门口反倒让我分心，坐我旁边。」' },
+                { user: '明天还有早会。', ai: '「那就十分钟，闭眼靠一会儿，到了我叫你。」' },
+              ],
+              openers: [
+                '凌晨一点的工作室只剩台灯亮着，他把最后一份样稿推到你手边。',
+                '雨声敲着落地窗，他偏头看了你一眼，顺手递来一件烘干的外套。',
+                '「忙完了？」他合上笔记本，指节轻轻叩了叩桌面示意你过去。',
+              ],
+            }),
+          },
+        }],
+      }), { status: 200 })
+    }
+
+    if (reqUrl.endsWith('/images/generations')) {
+      if (mockScenario === 'image_remote_url') {
+        return new Response(JSON.stringify({ data: [{ url: 'https://cdn.example.com/ok.png' }] }), { status: 200 })
+      }
+      if (mockScenario === 'image_invalid_bytes') {
+        return new Response(JSON.stringify({ data: [{ b64_json: Buffer.from('not-an-image').toString('base64') }] }), { status: 200 })
+      }
+      if (mockScenario === 'upstream_secret_error') {
+        return new Response(`Image gateway error Bearer ${SECRET_KEY}`, { status: 500 })
+      }
+      return new Response(JSON.stringify({ data: [{ b64_json: validPngB64 }] }), { status: 200 })
+    }
+
+    if (reqUrl === 'https://cdn.example.com/ok.png') {
+      return new Response(validPngBytes, { status: 200, headers: { 'Content-Type': 'image/png' } })
+    }
+
+    throw new Error(`Unexpected mock URL: ${reqUrl}`)
+  }
+
+  const configuredApp = createApp({
+    config: loadConfig({
+      dbPath: path.join(configuredDir, 'verify.sqlite'),
+      uploadsDir: path.join(configuredDir, 'uploads'),
+      port: 0,
+      host: '127.0.0.1',
+      logRequests: false,
+      allowDemoFallback: true,
+      agnesApiKey: SECRET_KEY,
+      agnesBaseUrl: 'https://mock.agnes-ai.cn/v1',
+      agnesFetch: mockAgnesFetch,
+    }),
+  })
+  seed(configuredApp.db, configuredApp.config)
+
+  try {
+    resetRateLimits()
+    await new Promise((resolve) => configuredApp.server.listen(0, '127.0.0.1', resolve))
+    const aiBase = `http://127.0.0.1:${configuredApp.server.address().port}`
+    const aiApi = makeClient(aiBase)
+    const normalHeaders = { 'X-Forwarded-For': '198.51.100.10' }
+
+    await check('GET /api/ai/status 返回 configured=true 与模型白名单且不泄漏密钥', async () => {
+      const st = await aiApi.get('/api/ai/status')
+      assert.equal(st.status, 200)
+      assert.equal(st.body.configured, true)
+      assert.deepEqual(st.body.textModels, ['agnes-3.0-pro', 'agnes-3.0-flash', 'agnes-2.5-flash'])
+      assert.deepEqual(st.body.imageModels, ['agnes-image-2.5-flash', 'agnes-image-2.1-flash'])
+      assert.ok(!st.text.includes(SECRET_KEY))
+    })
+
+    await check('POST /api/ai/workshop-assist 返回 3 组示例对话与 3 条故事开端，并支持 response_format 降级重试', async () => {
+      mockScenario = 'normal'
+      const res = await aiApi.post('/api/ai/workshop-assist', {
+        model: 'agnes-3.0-flash',
+        mode: 'all',
+        persona: { name: '沈砚', age: 27, category: '学长', tagline: '克制偏心建筑师' },
+      }, { headers: normalHeaders })
+      assert.equal(res.status, 200)
+      assert.equal(res.body.dialogues.length, 3)
+      assert.equal(res.body.openers.length, 3)
+
+      mockScenario = 'format_fallback'
+      formatFallbackStep = 0
+      const fallbackRes = await aiApi.post('/api/ai/workshop-assist', {
+        model: 'agnes-3.0-pro',
+        mode: 'all',
+        persona: { name: '沈砚', age: 27 },
+      }, { headers: normalHeaders })
+      assert.equal(fallbackRes.status, 200)
+      assert.equal(formatFallbackStep, 2)
+      assert.equal(fallbackRes.body.dialogues.length, 3)
+
+      const badModel = await aiApi.post('/api/ai/workshop-assist', {
+        model: 'gpt-4o-unknown',
+        persona: { name: '沈砚', age: 27 },
+      }, { headers: normalHeaders })
+      assert.equal(badModel.status, 400)
+    })
+
+    await check('POST /api/ai/generate-image 落盘合法 PNG 并支持远端 HTTPS URL 下载，拦截非法图片字节', async () => {
+      mockScenario = 'normal'
+      const res = await aiApi.post('/api/ai/generate-image', {
+        kind: 'cover',
+        model: 'agnes-image-2.5-flash',
+        persona: { name: '沈砚', age: 27, category: '学长' },
+      }, { headers: normalHeaders })
+      assert.equal(res.status, 201)
+      assert.ok(String(res.body.url || '').startsWith('/uploads/'))
+      const fileRes = await fetch(`${aiBase}${res.body.url}`)
+      assert.equal(fileRes.status, 200)
+      const fetchedBytes = Buffer.from(await fileRes.arrayBuffer())
+      assert.ok(fetchedBytes.subarray(0, 8).equals(validPngBytes.subarray(0, 8)))
+
+      mockScenario = 'image_remote_url'
+      const remoteRes = await aiApi.post('/api/ai/generate-image', {
+        kind: 'avatar',
+        model: 'agnes-image-2.1-flash',
+        persona: { name: '沈砚', age: 27 },
+      }, { headers: normalHeaders })
+      assert.equal(remoteRes.status, 201)
+      assert.ok(String(remoteRes.body.url || '').startsWith('/uploads/'))
+
+      mockScenario = 'image_invalid_bytes'
+      const badImg = await aiApi.post('/api/ai/generate-image', {
+        kind: 'cover',
+        persona: { name: '沈砚', age: 27 },
+      }, { headers: normalHeaders })
+      assert.equal(badImg.status, 502)
+      assert.equal(badImg.body.error?.code || badImg.body.code, 'AI_INVALID_IMAGE_FORMAT')
+    })
+
+    await check('AI 代理输入与输出双向机审风控（age < 24 / 红线词 / 输出含导流词拦截）', async () => {
+      mockScenario = 'normal'
+      const underage = await aiApi.post('/api/ai/workshop-assist', {
+        persona: { name: '测试角色', age: 19 },
+      }, { headers: normalHeaders })
+      assert.equal(underage.status, 422)
+
+      const bannedInput = await aiApi.post('/api/ai/workshop-assist', {
+        persona: { name: '测试角色', age: 26 },
+        hint: '请加微信私聊',
+      }, { headers: normalHeaders })
+      assert.equal(bannedInput.status, 422)
+
+      mockScenario = 'output_banned'
+      const bannedOut = await aiApi.post('/api/ai/workshop-assist', {
+        persona: { name: '测试角色', age: 26 },
+      }, { headers: normalHeaders })
+      assert.equal(bannedOut.status, 422)
+    })
+
+    await check('上游错误脱敏：返回 502 时不泄漏 AGNES_API_KEY', async () => {
+      mockScenario = 'upstream_secret_error'
+      const textErr = await aiApi.post('/api/ai/workshop-assist', {
+        persona: { name: '沈砚', age: 27 },
+      }, { headers: normalHeaders })
+      assert.equal(textErr.status, 502)
+      assert.ok(!textErr.text.includes(SECRET_KEY))
+
+      const imgErr = await aiApi.post('/api/ai/generate-image', {
+        kind: 'cover',
+        persona: { name: '沈砚', age: 27 },
+      }, { headers: normalHeaders })
+      assert.equal(imgErr.status, 502)
+      assert.ok(!imgErr.text.includes(SECRET_KEY))
+    })
+
+    await check('AI 接口触发频率限制返回 429', async () => {
+      resetRateLimits()
+      mockScenario = 'normal'
+      const textRateHeaders = { 'X-Forwarded-For': '198.51.100.201' }
+      for (let i = 0; i < RULES.aiTextUser.capacity; i += 1) {
+        const okRes = await aiApi.post('/api/ai/workshop-assist', {
+          persona: { name: '沈砚', age: 27 },
+        }, { headers: textRateHeaders })
+        assert.equal(okRes.status, 200)
+      }
+      const blockedText = await aiApi.post('/api/ai/workshop-assist', {
+        persona: { name: '沈砚', age: 27 },
+      }, { headers: textRateHeaders })
+      assert.equal(blockedText.status, 429)
+
+      const imgRateHeaders = { 'X-Forwarded-For': '198.51.100.202' }
+      for (let i = 0; i < RULES.aiImageUser.capacity; i += 1) {
+        const okRes = await aiApi.post('/api/ai/generate-image', {
+          kind: 'avatar',
+          persona: { name: '沈砚', age: 27 },
+        }, { headers: imgRateHeaders })
+        assert.equal(okRes.status, 201)
+      }
+      const blockedImg = await aiApi.post('/api/ai/generate-image', {
+        kind: 'avatar',
+        persona: { name: '沈砚', age: 27 },
+      }, { headers: imgRateHeaders })
+      assert.equal(blockedImg.status, 429)
+    })
+  } finally {
+    resetRateLimits()
+    await configuredApp.close()
+    fs.rmSync(configuredDir, { recursive: true, force: true })
+  }
+}
+
 /* ---------------- 主流程 ---------------- */
 
 async function main() {
@@ -1079,6 +1388,7 @@ async function main() {
     await test6_worldClockAndInbox(api)
     await test7_reportAndTakedown(api)
     await test8_regressions(api)
+    await test9_aiProxy()
   } catch (err) {
     failed += 1
     failures.push({ label: '未捕获的异常', message: err?.stack || String(err) })

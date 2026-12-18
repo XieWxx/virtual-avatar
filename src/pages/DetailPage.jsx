@@ -6,7 +6,7 @@ import '../components/HoloCard.css'
 import { CHARACTERS, buildCharacterPrompt, buildMcpConfigJson, buildSkillMarkdown, getLiveMcpInfo } from '../data'
 import {
   API_PERSONAS_CACHE_KEY, API_PERSONA_DETAIL_CACHE_KEY, PERSONA_DELETION_LEDGER_KEY, PERSONAS_UPDATED_EVENT,
-  fetchPersonaDetailFromApi, findCharacterById, reactPersonaViaApi,
+  fetchPersonaDetailFromApi, findCharacterById, getApiPersonaById, reactPersonaViaApi,
 } from '../utils/customPersonas'
 import {
   BONDS_UPDATED_EVENT,
@@ -36,6 +36,17 @@ import {
 import AppIcon from '../icons/AppIcon'
 import { useRequireAuth } from '../components/AuthDialog'
 import ReportModal from '../components/ReportModal'
+import { getPrivateMemories, syncPrivateMemories, PRIVATE_MEMORIES_EVENT } from '../utils/privateMemories'
+import {
+  DEFAULT_RULE_TOGGLES,
+  RULE_TOGGLE_OPTIONS,
+  OOC_COMMANDS,
+  applyRuleTogglesToPrompt,
+  buildSillyTavernCardV2,
+  downloadJsonFile,
+  estimatePromptStats,
+  getStoryStarters,
+} from '../utils/personaTools'
 
 // 角色 → 全息卡映射：详情页与广场/拆卡共用同一套卡面与角色图。
 const CARD_FOR_CHAR = {
@@ -77,7 +88,20 @@ export default function DetailPage() {
   const requireAuth = useRequireAuth()
   const [personaRevision, setPersonaRevision] = React.useState(0)
   const sessionKey = getSessionKey()
-  const persona = React.useMemo(() => findCharacterById(id), [id, personaRevision, sessionKey])
+  const persona = React.useMemo(() => {
+    const base = findCharacterById(id)
+    if (!base) return null
+    const apiMeta = getApiPersonaById(id)
+    if (!apiMeta) return base
+    return {
+      ...base,
+      uses: apiMeta.usesCount ?? apiMeta.uses ?? base.uses,
+      likes: apiMeta.likesCount ?? apiMeta.likes ?? base.likes,
+      savesCount: apiMeta.savesCount ?? apiMeta.saves ?? base.savesCount ?? 0,
+      likedByMe: apiMeta.likedByMe ?? base.likedByMe ?? false,
+      savedByMe: apiMeta.savedByMe ?? base.savedByMe ?? false,
+    }
+  }, [id, personaRevision, sessionKey])
   const c = persona || CHARACTERS[0]
   const baseCard = HOLO_CARDS.find(h => h.id === (CARD_FOR_CHAR[c.id] || 'mochi')) || HOLO_CARDS[0]
   // 卡面用我们角色的中文名与关系，视觉（图/框/稀有度）沿用全息卡池，背面同步展示该角色真实人设。
@@ -114,6 +138,12 @@ export default function DetailPage() {
   const [briefingTab, setBriefingTab] = React.useState('story')
   const [detailTab, setDetailTab] = React.useState('profile')
   const [bondRevision, setBondRevision] = React.useState(0)
+  const [memoryRevision, setMemoryRevision] = React.useState(0)
+  const [ruleToggles, setRuleToggles] = React.useState(DEFAULT_RULE_TOGGLES)
+  const [savingFavorite, setSavingFavorite] = React.useState(false)
+  const [copiedStarterIdx, setCopiedStarterIdx] = React.useState(null)
+  const [copiedOocId, setCopiedOocId] = React.useState('')
+  const [exportedV2, setExportedV2] = React.useState(false)
   const [selectedBondMember, setSelectedBondMember] = React.useState(() => c.groupCast?.[0]?.name || '')
   const [shortCodeCopied, setShortCodeCopied] = React.useState(false)
   const [shortCodeHint, setShortCodeHint] = React.useState('')
@@ -132,6 +162,7 @@ export default function DetailPage() {
     const refreshView = () => {
       setPersonaRevision(v => v + 1)
       setBondRevision(v => v + 1)
+      setMemoryRevision(v => v + 1)
       setLiveMcpInfo(getLiveMcpInfo())
     }
     const sync = () => {
@@ -141,6 +172,7 @@ export default function DetailPage() {
         fetchPersonaDetailFromApi(id),
         syncBondFromApi(id),
         syncAchievementsFromApi(),
+        syncPrivateMemories(id),
       ]).then(() => {
         if (active && request === syncId && startKey === getSessionKey()) refreshView()
       })
@@ -155,6 +187,10 @@ export default function DetailPage() {
       setShortCodeCopied(false)
       setMemory('')
       setSelTag([])
+      setRuleToggles(DEFAULT_RULE_TOGGLES)
+      setCopiedStarterIdx(null)
+      setCopiedOocId('')
+      setExportedV2(false)
       setPosterOpen(false)
       setShowPrompt(false)
       setShowMcpModal(false)
@@ -211,6 +247,7 @@ export default function DetailPage() {
     setBriefingTab('story')
     setDetailTab('profile')
     setPosition(0)
+    setRuleToggles(DEFAULT_RULE_TOGGLES)
     setSelectedBondMember(c.groupCast?.[0]?.name || '')
   }, [id, c])
 
@@ -225,13 +262,18 @@ export default function DetailPage() {
 
   React.useEffect(() => {
     const sync = () => setBondRevision(v => v + 1)
+    const syncMem = () => setMemoryRevision(v => v + 1)
     window.addEventListener(BONDS_UPDATED_EVENT, sync)
     window.addEventListener(ACHIEVEMENTS_UPDATED_EVENT, sync)
+    window.addEventListener(PRIVATE_MEMORIES_EVENT, syncMem)
     window.addEventListener('storage', sync)
+    window.addEventListener('storage', syncMem)
     return () => {
       window.removeEventListener(BONDS_UPDATED_EVENT, sync)
       window.removeEventListener(ACHIEVEMENTS_UPDATED_EVENT, sync)
+      window.removeEventListener(PRIVATE_MEMORIES_EVENT, syncMem)
       window.removeEventListener('storage', sync)
+      window.removeEventListener('storage', syncMem)
     }
   }, [])
 
@@ -368,10 +410,20 @@ export default function DetailPage() {
     }).join(' '),
     [activePos.opening, c.catch]
   )
-  const fullPrompt = React.useMemo(
+  const persistedMemories = React.useMemo(
+    () => getPrivateMemories(c),
+    [c, memoryRevision, sessionKey]
+  )
+  const storyStarters = React.useMemo(() => getStoryStarters(c), [c])
+  const rawPrompt = React.useMemo(
     () => buildCharacterPrompt(c, position, bond, selectedBondMember, c.playMode === '长期陪伴' ? formatLocationContext(locationContext) : ''),
     [c, position, bond, selectedBondMember, locationContext]
   )
+  const fullPrompt = React.useMemo(
+    () => applyRuleTogglesToPrompt(rawPrompt, c, ruleToggles),
+    [rawPrompt, c, ruleToggles]
+  )
+  const promptStats = React.useMemo(() => estimatePromptStats(fullPrompt), [fullPrompt])
   const mcpJson = React.useMemo(() => buildMcpConfigJson(c), [c, liveMcpInfo])
   const skillMd = React.useMemo(() => buildSkillMarkdown(c), [c, liveMcpInfo])
 
@@ -428,12 +480,59 @@ export default function DetailPage() {
   }
 
   const copyWithMemory = () => {
-    const merged = memory.trim()
-      ? `${fullPrompt}\n\n【私人记忆补充】\n${memory.trim()}`
+    if (!canUsePersona()) return
+    const savedLines = persistedMemories
+      .map((item, idx) => `${idx + 1}. ${String(item?.content || '').trim()}`)
+      .filter(line => !line.endsWith('. '))
+    const extraNote = memory.trim()
+    const blocks = []
+    if (savedLines.length > 0) {
+      blocks.push(`已保存私人记忆（共 ${savedLines.length} 条）：\n${savedLines.join('\n')}`)
+    }
+    if (extraNote) {
+      blocks.push(`本次临时补充：\n${extraNote}`)
+    }
+    const merged = blocks.length > 0
+      ? `${fullPrompt}\n\n【私人记忆补充】\n${blocks.join('\n\n')}`
       : fullPrompt
     copyText(merged)
     setCopiedAll(true)
     setTimeout(() => setCopiedAll(false), 1800)
+  }
+
+  const handleToggleSave = async () => {
+    if (!canUsePersona() || savingFavorite) return
+    setSavingFavorite(true)
+    try {
+      await reactPersonaViaApi(c.id, 'save', !c.savedByMe, c)
+    } finally {
+      setSavingFavorite(false)
+    }
+  }
+
+  const handleExportSillyTavernV2 = () => {
+    if (!canUsePersona()) return
+    const cardPayload = buildSillyTavernCardV2(c, {
+      prompt: fullPrompt,
+      activePos,
+      author: c.authorName || '管我一下共创',
+    })
+    const safeBase = String(c.name || c.id || 'persona').replace(/[\\/:*?"<>|]/g, '_')
+    downloadJsonFile(`${safeBase}-chara_card_v2.json`, cardPayload)
+    setExportedV2(true)
+    setTimeout(() => setExportedV2(false), 2000)
+  }
+
+  const handleCopyStarter = (text, idx) => {
+    copyText(text)
+    setCopiedStarterIdx(idx)
+    setTimeout(() => setCopiedStarterIdx(null), 1600)
+  }
+
+  const handleCopyOoc = cmd => {
+    copyText(cmd.command)
+    setCopiedOocId(cmd.id)
+    setTimeout(() => setCopiedOocId(''), 1600)
   }
 
   const copyMcpPayload = () => {
@@ -519,6 +618,17 @@ export default function DetailPage() {
             <div className="detail-hero-actions">
               <button type="button" onClick={startChat} className="detail-primary-action"><AppIcon name="chat" size={16} /> 开始试聊</button>
               <button type="button" onClick={() => setShowMcpModal(true)} className="detail-secondary-action"><AppIcon name="link" size={15} /> 带到其他 AI</button>
+              <button
+                type="button"
+                onClick={handleToggleSave}
+                disabled={savingFavorite}
+                aria-pressed={Boolean(c.savedByMe)}
+                className="detail-secondary-action"
+                style={c.savedByMe ? { background: '#ece8fa', color: '#5747a8', borderColor: 'rgba(106,75,208,.28)' } : undefined}
+              >
+                <AppIcon name={c.savedByMe ? 'selected' : 'collection'} size={15} />
+                {c.savedByMe ? `已收藏 · ${c.savesCount ?? 1}` : `收藏角色${c.savesCount ? ` · ${c.savesCount}` : ''}`}
+              </button>
             </div>
           </div>
         </section>
@@ -714,6 +824,21 @@ export default function DetailPage() {
               >
                 <AppIcon name="link" size={13} />
                 接入 MCP / Skill（支持成就与表情包）
+              </button>
+              <button
+                type="button"
+                onClick={handleToggleSave}
+                disabled={savingFavorite}
+                aria-pressed={Boolean(c.savedByMe)}
+                className="w-full min-h-[44px] py-2 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition hover:opacity-85"
+                style={
+                  c.savedByMe
+                    ? { background: '#ece8fa', color: '#5747a8', border: '1px solid rgba(106,75,208,.22)' }
+                    : { background: '#f6f4fc', color: '#080909', border: '1px solid rgba(8,9,9,.06)' }
+                }
+              >
+                <AppIcon name={c.savedByMe ? 'selected' : 'collection'} size={13} />
+                {c.savedByMe ? `已收藏 · ${c.savesCount ?? 1}` : `收藏到「我的收藏」${c.savesCount ? ` · ${c.savesCount}` : ''}`}
               </button>
               <button
                 type="button"
@@ -1651,9 +1776,18 @@ export default function DetailPage() {
 
             {/* 5. 完整设定预览 + 主操作 */}
             <section className="rounded-3xl p-6 md:p-7" style={{ background: '#fff', border: '1px solid rgba(8,9,9,.06)' }}>
-              <div className="flex items-center justify-between mb-4">
-                <div className="text-xs font-bold tracking-widest" style={{ color: '#8b84b8' }}>
-                  带走开聊 · 完整设定卡
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="text-xs font-bold tracking-widest" style={{ color: '#8b84b8' }}>
+                    带走开聊 · 完整设定卡
+                  </div>
+                  <span
+                    className="px-2.5 py-0.5 rounded-full text-[11px] font-bold"
+                    style={{ background: '#f6f4fc', color: '#5747a8' }}
+                    title={`非空白字符 ${promptStats.compactChars} 字 · ${promptStats.lines} 行`}
+                  >
+                    {promptStats.chars} 字 · ~{promptStats.estimatedTokens} tokens
+                  </span>
                 </div>
                 <button
                   type="button"
@@ -1662,6 +1796,69 @@ export default function DetailPage() {
                 >
                   {showPrompt ? '收起完整设定 ▲' : '展开查看完整人设 Prompt ▼'}
                 </button>
+              </div>
+
+              {/* 防崩规则实时开关 */}
+              <div
+                className="mb-4 rounded-2xl p-3.5 space-y-2.5"
+                style={{ background: '#f6f4fc', border: '1px solid rgba(106,75,208,.12)' }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold" style={soft}>
+                    防崩规则实时开关（即时改写下方 Prompt 与导出内容）
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setRuleToggles(DEFAULT_RULE_TOGGLES)}
+                    className="text-[11px] font-semibold text-plum hover:opacity-80"
+                  >
+                    恢复默认全开
+                  </button>
+                </div>
+                <div className="grid sm:grid-cols-2 gap-2">
+                  {RULE_TOGGLE_OPTIONS.map(opt => {
+                    const active = Boolean(ruleToggles[opt.key])
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() =>
+                          setRuleToggles(prev => ({ ...prev, [opt.key]: !prev[opt.key] }))
+                        }
+                        className="min-h-[44px] rounded-xl px-3 py-2 text-left transition flex items-start justify-between gap-2"
+                        style={
+                          active
+                            ? { background: '#fff', border: '1px solid rgba(106,75,208,.28)', color: '#080909' }
+                            : { background: 'rgba(255,255,255,.55)', border: '1px solid rgba(8,9,9,.08)', color: 'rgba(8,9,9,.55)' }
+                        }
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold flex items-center gap-1.5">
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{ background: active ? '#6a4bd0' : 'rgba(8,9,9,.25)' }}
+                            />
+                            {opt.label}
+                          </div>
+                          <div className="text-[10px] mt-0.5 leading-snug" style={muted}>
+                            {opt.hint}
+                          </div>
+                        </div>
+                        <span
+                          className="px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0"
+                          style={
+                            active
+                              ? { background: '#ece8fa', color: '#5747a8' }
+                              : { background: 'rgba(8,9,9,.06)', color: 'rgba(8,9,9,.5)' }
+                          }
+                        >
+                          {active ? '开启' : '放开'}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
               </div>
 
               <AnimatePresence>
@@ -1706,13 +1903,23 @@ export default function DetailPage() {
                 </button>
               </div>
 
-              <div className="grid sm:grid-cols-2 gap-3 mt-3">
+              <div className="grid sm:grid-cols-3 gap-3 mt-3">
                 <button
                   onClick={startChat}
                   className="py-3.5 rounded-2xl font-bold inline-flex items-center justify-center gap-2 transition hover:opacity-90"
                   style={{ background: '#6a4bd0', color: '#fff' }}
                 >
                   <AppIcon name="chat" size={18} /> 先试聊两句（试聊窗口）
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportSillyTavernV2}
+                  className="py-3.5 rounded-2xl font-bold inline-flex items-center justify-center gap-2 transition hover:opacity-85"
+                  style={{ background: '#f6f4fc', color: '#5747a8', border: '1px solid rgba(106,75,208,.18)' }}
+                  title="导出标准 SillyTavern Character Card V2 JSON（自动剔除私人记忆）"
+                >
+                  <AppIcon name={exportedV2 ? 'selected' : 'downland'} size={17} />
+                  {exportedV2 ? '已导出 V2 角色卡' : '导出 SillyTavern V2'}
                 </button>
                 <button
                   onClick={() => setShowEmergency(v => !v)}
@@ -1775,33 +1982,126 @@ export default function DetailPage() {
                   </motion.div>
                 )}
               </AnimatePresence>
+
+              {/* 故事开端建议 + OOC 纠偏指令 */}
+              <div className="mt-5 pt-5 border-t space-y-4" style={{ borderColor: 'rgba(8,9,9,.06)' }}>
+                {storyStarters.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold" style={soft}>
+                        故事开端建议 · 一键复制直接开聊
+                      </span>
+                      <span className="text-[11px]" style={muted}>
+                        {storyStarters.length} 条切入点
+                      </span>
+                    </div>
+                    <div className="space-y-2">
+                      {storyStarters.map((starter, idx) => (
+                        <div
+                          key={idx}
+                          className="rounded-2xl p-3 flex items-start justify-between gap-3"
+                          style={{ background: '#f6f4fc', border: '1px solid rgba(8,9,9,.05)' }}
+                        >
+                          <p className="text-xs leading-relaxed flex-1" style={soft}>
+                            {starter}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => handleCopyStarter(starter, idx)}
+                            className="min-h-[44px] px-3 py-1.5 rounded-xl bg-white text-xs font-bold text-plum border border-black/[0.06] shrink-0 inline-flex items-center gap-1"
+                          >
+                            <AppIcon name={copiedStarterIdx === idx ? 'selected' : 'content'} size={12} />
+                            {copiedStarterIdx === idx ? '已复制' : '复制开端'}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <details className="rounded-2xl p-3.5" style={{ background: '#faf9fd', border: '1px solid rgba(8,9,9,.06)' }}>
+                  <summary className="cursor-pointer text-xs font-bold flex items-center justify-between gap-2 min-h-[44px]" style={soft}>
+                    <span>OOC 防崩纠偏快捷指令（{OOC_COMMANDS.length} 条 · 一键发给外部 AI 拉回状态）</span>
+                    <span className="text-[11px] font-semibold text-plum">展开指令</span>
+                  </summary>
+                  <div className="mt-3 space-y-2">
+                    {OOC_COMMANDS.map(cmd => (
+                      <div
+                        key={cmd.id}
+                        className="rounded-xl p-3 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                        style={{ border: '1px solid rgba(8,9,9,.06)' }}
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold" style={soft}>{cmd.title}</div>
+                          <div className="text-[11px] mt-0.5" style={muted}>{cmd.desc}</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyOoc(cmd)}
+                          className="min-h-[44px] px-3.5 py-1.5 rounded-xl text-xs font-bold shrink-0 inline-flex items-center justify-center gap-1"
+                          style={
+                            copiedOocId === cmd.id
+                              ? { background: '#6a4bd0', color: '#fff' }
+                              : { background: '#ece8fa', color: '#5747a8' }
+                          }
+                        >
+                          <AppIcon name={copiedOocId === cmd.id ? 'selected' : 'content'} size={12} />
+                          {copiedOocId === cmd.id ? '已复制指令' : '复制纠偏指令'}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </details>
+              </div>
             </section>
 
             {/* 6. 记忆 */}
-            <section className="rounded-3xl p-6 md:p-7" style={{ background: '#fff', border: '1px solid rgba(8,9,9,.06)' }}>
-              <div className="flex items-center justify-between">
+            <section className="rounded-3xl p-6 md:p-7 space-y-3" style={{ background: '#fff', border: '1px solid rgba(8,9,9,.06)' }}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="font-bold inline-flex items-center gap-2" style={soft}>
                   <AppIcon name="collection" size={16} style={{ color: '#6a4bd0' }} />
                   他记得你 / 下次接着聊
                 </div>
-                <span className="text-[11px]" style={muted}>
-                  仅本地可见
-                </span>
+                <div className="flex items-center gap-2.5">
+                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold" style={{ background: '#ece8fa', color: '#5747a8' }}>
+                    已同步 {persistedMemories.length} 条私人记忆
+                  </span>
+                  <Link
+                    to={`/app/mine/bond/${c.id}#memories`}
+                    className="text-xs font-bold text-plum hover:underline"
+                  >
+                    管理私人记忆 ({persistedMemories.length}) →
+                  </Link>
+                </div>
               </div>
+              {persistedMemories.length > 0 && (
+                <div className="rounded-2xl p-3 space-y-1.5" style={{ background: '#f6f4fc', border: '1px solid rgba(8,9,9,.05)' }}>
+                  <div className="text-[11px] font-bold" style={muted}>
+                    最近私人记忆（仅本人可见，导出 SillyTavern V2 时会自动隔离，仅在下方合并复制时带入）
+                  </div>
+                  {persistedMemories.slice(0, 3).map(item => (
+                    <div key={item.id} className="text-xs leading-relaxed truncate" style={soft}>
+                      • {item.content}
+                    </div>
+                  ))}
+                </div>
+              )}
               <textarea
                 value={memory}
                 onChange={e => setMemory(e.target.value)}
-                placeholder="记一件事（例如：昨晚约好周末去吃火锅、你最近胃不舒服），下次接着聊时会自动带上……"
-                className="mt-4 w-full h-20 rounded-2xl p-3 text-sm resize-none outline-none"
+                placeholder="临时再补一件事（例如：昨晚约好周末去吃火锅、你最近胃不舒服），点击下方按钮会和已同步的私人记忆一起合并带走……"
+                className="w-full h-20 rounded-2xl p-3 text-sm resize-none outline-none"
                 style={{ background: '#f6f4fc', border: '1px solid rgba(8,9,9,.08)', color: '#080909' }}
               />
               <button
                 onClick={copyWithMemory}
-                className="mt-2 w-full py-2.5 rounded-full text-xs font-semibold inline-flex items-center justify-center gap-1"
+                className="w-full py-2.5 rounded-full text-xs font-semibold inline-flex items-center justify-center gap-1"
                 style={{ background: '#f0eefa', color: '#080909' }}
               >
                 <AppIcon name={copiedAll ? 'selected' : 'folder'} size={13} />
-                {copiedAll ? '已复制「设定 + 站位 + 记忆」合并包' : '一键复制「设定 + 站位 + 记忆」合并包'}
+                {copiedAll
+                  ? `已复制「设定 + 站位 + ${persistedMemories.length} 条记忆」合并包`
+                  : `一键复制「设定 + 站位 + 已存记忆（${persistedMemories.length} 条）」合并包`}
               </button>
             </section>
 

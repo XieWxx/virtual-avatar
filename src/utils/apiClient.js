@@ -595,10 +595,20 @@ export async function apiRequest(path, options = {}) {
   }
 
   if (response.status === 503) {
+    const code = payload?.error?.code || 'SERVICE_UNAVAILABLE'
+    if (code === 'AI_NOT_CONFIGURED') {
+      if (isSessionSnapshotActive(startSnapshot)) setBackendOnline(true)
+      throw new ApiError(payload?.error?.message || '服务端尚未配置 AI 服务，请稍后重试', {
+        status: 503,
+        code,
+        details: payload?.error?.details ?? null,
+        offline: false,
+      })
+    }
     if (isSessionSnapshotActive(startSnapshot)) setBackendOnline(false)
     throw new ApiError(payload?.error?.message || '后端服务暂不可用，已切换到本地模式', {
       status: 503,
-      code: payload?.error?.code || 'SERVICE_UNAVAILABLE',
+      code,
       details: payload?.error?.details ?? null,
       offline: true,
     })
@@ -934,4 +944,29 @@ export function subscribeMcpEvents() {
 
 export function unsubscribeMcpEvents() {
   if (eventController) eventController.close()
+}
+
+/* ---------------- AI 工坊代理（服务端持有 AGNES_API_KEY） ---------------- */
+
+/** 查询后端 AI 代理可用状态与模型白名单（仅探测状态，不暴露 Key）。 */
+export async function getAiStatus() {
+  return apiRequest('/api/ai/status', { timeout: 5000 })
+}
+
+/** 调用服务端文本辅助生成接口（示例对话 + 故事开端）。 */
+export async function generateWorkshopAssist(payload) {
+  return apiRequest('/api/ai/workshop-assist', {
+    method: 'POST',
+    body: payload,
+    timeout: 45000,
+  })
+}
+
+/** 调用服务端生图代理接口（封面 3:4 2K / 头像 1:1 1K），返回站内 /uploads/... 路径。 */
+export async function generateWorkshopImage(payload) {
+  return apiRequest('/api/ai/generate-image', {
+    method: 'POST',
+    body: payload,
+    timeout: 90000,
+  })
 }

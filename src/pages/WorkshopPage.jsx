@@ -46,6 +46,7 @@ import { validateBondReactionConsistency } from '../utils/bondRules'
 import {
   API_BOOTSTRAP_EVENT, getSessionKey, getSessionTag, PENDING_LOGOUT_KEY,
   SESSION_CHANGED_EVENT, SESSION_TOKEN_KEY, USER_INFO_KEY, getSessionToken,
+  getAiStatus, generateWorkshopAssist, generateWorkshopImage,
 } from '../utils/apiClient'
 
 const SAMPLE_COVERS = [
@@ -175,6 +176,30 @@ export default function WorkshopPage() {
   const [editingSectionId, setEditingSectionId] = React.useState(null)
   const [draftText, setDraftText] = React.useState('')
 
+  const [exampleDialogues, setExampleDialogues] = React.useState([])
+  const [storyStarters, setStoryStarters] = React.useState([])
+  const [aiStatus, setAiStatus] = React.useState({
+    loaded: false,
+    configured: true,
+    textModels: ['agnes-3.0-pro', 'agnes-3.0-flash', 'agnes-2.5-flash'],
+    imageModels: ['agnes-image-2.5-flash', 'agnes-image-2.1-flash'],
+    defaultTextModel: 'agnes-3.0-flash',
+    defaultImageModel: 'agnes-image-2.5-flash',
+    defaultAvatarImageModel: 'agnes-image-2.1-flash',
+  })
+  const [aiTextModel, setAiTextModel] = React.useState('agnes-3.0-flash')
+  const [aiTextMode, setAiTextMode] = React.useState('all')
+  const [aiHint, setAiHint] = React.useState('')
+  const [aiAssistBusy, setAiAssistBusy] = React.useState(false)
+  const [aiTextError, setAiTextError] = React.useState('')
+  const [aiTextSuccess, setAiTextSuccess] = React.useState('')
+  const [aiImageKind, setAiImageKind] = React.useState('cover')
+  const [aiImageModel, setAiImageModel] = React.useState('agnes-image-2.5-flash')
+  const [imagePromptNote, setImagePromptNote] = React.useState('')
+  const [aiImageBusy, setAiImageBusy] = React.useState(false)
+  const [aiImageError, setAiImageError] = React.useState('')
+  const [aiImageSuccess, setAiImageSuccess] = React.useState('')
+
   const [showDeep, setShowDeep] = React.useState(false)
   const [showAdvanced, setShowAdvanced] = React.useState(false)
   const [copied, setCopied] = React.useState(false)
@@ -231,6 +256,12 @@ export default function WorkshopPage() {
     setBondReactions(createDefaultBondReactions())
     setSectionOverrides({})
     setEditingSectionId(null)
+    setExampleDialogues([])
+    setStoryStarters([])
+    setAiTextError('')
+    setAiTextSuccess('')
+    setAiImageError('')
+    setAiImageSuccess('')
     setSaved(false)
     setPublishedId(null)
     setGenerated(false)
@@ -275,6 +306,16 @@ export default function WorkshopPage() {
     setCoverImage('')
     setAuthorName('我（工坊共创）')
     setDraftText('')
+    setExampleDialogues([])
+    setStoryStarters([])
+    setAiHint('')
+    setImagePromptNote('')
+    setAiAssistBusy(false)
+    setAiImageBusy(false)
+    setAiTextError('')
+    setAiTextSuccess('')
+    setAiImageError('')
+    setAiImageSuccess('')
     setUploadingCover(false)
     setUploadError('')
     setCopied(false)
@@ -302,6 +343,28 @@ export default function WorkshopPage() {
       window.removeEventListener('storage', onStorage)
     }
     // 会话重置使用显式默认预设，独立于当前表单字段。
+  }, [])
+
+  React.useEffect(() => {
+    let cancelled = false
+    getAiStatus()
+      .then(res => {
+        if (cancelled || !res) return
+        setAiStatus({
+          loaded: true,
+          configured: Boolean(res.configured),
+          textModels: Array.isArray(res.textModels) && res.textModels.length ? res.textModels : ['agnes-3.0-pro', 'agnes-3.0-flash', 'agnes-2.5-flash'],
+          imageModels: Array.isArray(res.imageModels) && res.imageModels.length ? res.imageModels : ['agnes-image-2.5-flash', 'agnes-image-2.1-flash'],
+          defaultTextModel: res.defaultTextModel || 'agnes-3.0-flash',
+          defaultImageModel: res.defaultImageModel || 'agnes-image-2.5-flash',
+          defaultAvatarImageModel: res.defaultAvatarImageModel || 'agnes-image-2.1-flash',
+        })
+        if (res.defaultTextModel) setAiTextModel(res.defaultTextModel)
+      })
+      .catch(() => {
+        if (!cancelled) setAiStatus(prev => ({ ...prev, loaded: true }))
+      })
+    return () => { cancelled = true }
   }, [])
 
   const handleScaleSelect = nextScale => {
@@ -600,6 +663,149 @@ export default function WorkshopPage() {
     setTimeout(() => setCopied(false), 1800)
   }
 
+  const handleAiImageKindChange = nextKind => {
+    setAiImageKind(nextKind)
+    setAiImageModel(
+      nextKind === 'avatar'
+        ? (aiStatus.defaultAvatarImageModel || 'agnes-image-2.1-flash')
+        : (aiStatus.defaultImageModel || 'agnes-image-2.5-flash')
+    )
+    setAiImageError('')
+    setAiImageSuccess('')
+  }
+
+  const buildAiPersonaContext = () => ({
+    name: String(name || preview.effectiveName || '').trim(),
+    age: 25,
+    category: preview.effectiveType || type,
+    playMode,
+    tagline: String(quote || preview.effectiveQuote || '').trim(),
+    profession: String(relation || preview.effectiveRelation || '').trim(),
+    personality: tones.length ? tones.join('、') : String(extra || preview.effectiveExtra || '').trim(),
+    speechStyle: String(quote || preview.effectiveQuote || '').trim(),
+    relationship: `${relationshipStage} · ${String(relation || preview.effectiveRelation || '').trim()}`,
+    background: String(extra || preview.effectiveExtra || '').trim(),
+    userCall: String(callYou || preview.effectiveCall || '').trim(),
+    appearance: String(outfit || extra || '').trim(),
+  })
+
+  const formatAiError = (err, fallback) => {
+    if (err?.code === 'AI_NOT_CONFIGURED' || err?.status === 503) {
+      setAiStatus(prev => ({ ...prev, loaded: true, configured: false }))
+      return '服务端暂未启用 AI 生成服务，请稍后再试或继续手动编辑。'
+    }
+    if (err?.status === 422 && Array.isArray(err?.details) && err.details.length) {
+      return `内容风控拦截：${err.details.join('；')}`
+    }
+    return err?.message || fallback
+  }
+
+  const handleAiTextAssist = async (modeOverride = null) => {
+    if (!canWriteEditor() || aiAssistBusy) return
+    const startKey = getSessionKey()
+    const stillCurrent = () => startKey === getSessionKey() && canWriteEditor()
+    const targetMode = modeOverride || aiTextMode
+    setAiTextError('')
+    setAiTextSuccess('')
+    setAiAssistBusy(true)
+    try {
+      const res = await generateWorkshopAssist({
+        model: aiTextModel,
+        mode: targetMode,
+        age: 25,
+        hint: aiHint.trim(),
+        persona: buildAiPersonaContext(),
+      })
+      if (!stillCurrent()) return
+      if (Array.isArray(res?.dialogues) && res.dialogues.length) {
+        setExampleDialogues(res.dialogues)
+      }
+      if (Array.isArray(res?.openers) && res.openers.length) {
+        setStoryStarters(res.openers)
+      }
+      setSaved(false)
+      setPublishedId(null)
+      setAiTextSuccess(`已使用 ${res?.model || aiTextModel} 生成建议，可在下方直接修改或增删。`)
+    } catch (err) {
+      if (!stillCurrent()) return
+      setAiTextError(formatAiError(err, 'AI 生成建议失败，请稍后重试。'))
+    } finally {
+      if (stillCurrent()) setAiAssistBusy(false)
+    }
+  }
+
+  const handleAiImageGenerate = async () => {
+    if (!canWriteEditor() || aiImageBusy) return
+    const startKey = getSessionKey()
+    const stillCurrent = () => startKey === getSessionKey() && canWriteEditor()
+    const ratio = aiImageKind === 'avatar' ? '1:1' : '3:4'
+    const size = aiImageKind === 'avatar' ? '1K' : '2K'
+    setAiImageError('')
+    setAiImageSuccess('')
+    setAiImageBusy(true)
+    try {
+      const res = await generateWorkshopImage({
+        kind: aiImageKind,
+        model: aiImageModel,
+        ratio,
+        size,
+        age: 25,
+        prompt: imagePromptNote.trim(),
+        persona: buildAiPersonaContext(),
+      })
+      if (!stillCurrent()) return
+      if (res?.url) {
+        setCoverImage(res.url)
+        setPublishedId(null)
+        setSaved(false)
+        setAiImageSuccess(`已生成${aiImageKind === 'avatar' ? '肖像头像' : '封面立绘'}（${ratio} · ${size}）并填入封面预览。`)
+      } else {
+        setAiImageError('未获取到生成的图片地址，请重试。')
+      }
+    } catch (err) {
+      if (!stillCurrent()) return
+      setAiImageError(formatAiError(err, 'AI 生图失败，请调整描述后重试。'))
+    } finally {
+      if (stillCurrent()) setAiImageBusy(false)
+    }
+  }
+
+  const updateDialogueItem = (index, field, value) => {
+    setExampleDialogues(prev => prev.map((item, i) => (i === index ? { ...item, [field]: value } : item)))
+    setSaved(false)
+    setPublishedId(null)
+  }
+
+  const addDialogueItem = () => {
+    setExampleDialogues(prev => (prev.length >= 6 ? prev : [...prev, { user: '', ai: '' }]))
+    setSaved(false)
+    setPublishedId(null)
+  }
+
+  const removeDialogueItem = index => {
+    setExampleDialogues(prev => prev.filter((_, i) => i !== index))
+    setSaved(false)
+    setPublishedId(null)
+  }
+
+  const updateStarterItem = (index, value) => {
+    setStoryStarters(prev => prev.map((item, i) => (i === index ? value : item)))
+    setSaved(false)
+    setPublishedId(null)
+  }
+
+  const addStarterItem = () => {
+    setStoryStarters(prev => (prev.length >= 6 ? prev : [...prev, '']))
+    setSaved(false)
+    setPublishedId(null)
+  }
+
+  const removeStarterItem = index => {
+    setStoryStarters(prev => prev.filter((_, i) => i !== index))
+    setSaved(false)
+    setPublishedId(null)
+  }
+
   const buildCurrentPersona = () =>
     workshopPreviewToCharacter(
       {
@@ -625,6 +831,10 @@ export default function WorkshopPage() {
         scenarioGoal,
         bondMetrics,
         bondReactions,
+        exampleDialogues: exampleDialogues
+          .map(d => ({ user: String(d?.user || '').trim(), ai: String(d?.ai || '').trim() }))
+          .filter(d => d.user && d.ai),
+        storyStarters: storyStarters.map(s => String(s || '').trim()).filter(Boolean),
       },
       preview,
       publishedId
@@ -744,6 +954,197 @@ export default function WorkshopPage() {
   const inputCls =
     'w-full rounded-2xl bg-surface border border-black/[0.08] px-4 py-3 text-sm text-obsidian outline-none focus:border-plum/50 placeholder:text-obsidian/35 transition'
 
+  const renderAiTextAssistCard = ({ compact = false } = {}) => (
+    <section className="rounded-2xl bg-surface/80 border border-plum/15 p-4 md:p-5 space-y-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <div className="inline-flex items-center gap-1.5 text-xs font-bold text-plum">
+            <AppIcon name="smail" size={14} />
+            AI 创作助手 · 示例对话与故事开端建议
+          </div>
+          <p className="text-[11px] text-obsidian/55 mt-1">
+            根据当前人设语气、称呼与关系自动生成 3 组示例对话和 3 条开场白，生成后可逐条微调或增删，随作品一同发布。
+          </p>
+        </div>
+        {aiStatus.loaded && !aiStatus.configured && (
+          <span className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-700 border border-amber-200/70">
+            服务端 AI 暂未启用（可手动填写）
+          </span>
+        )}
+      </div>
+
+      <div className={`grid grid-cols-1 ${compact ? 'sm:grid-cols-2' : 'sm:grid-cols-[180px_180px_1fr]'} gap-2.5 items-end`}>
+        <label className="block text-[11px] font-bold text-obsidian/65">
+          文本模型
+          <select
+            value={aiTextModel}
+            onChange={e => setAiTextModel(e.target.value)}
+            disabled={aiAssistBusy}
+            aria-label="选择 AI 文本模型"
+            className="mt-1 w-full min-h-[44px] rounded-xl bg-white border border-black/[0.08] px-3 py-2 text-xs font-semibold text-obsidian outline-none focus:border-plum"
+          >
+            {aiStatus.textModels.map(m => (
+              <option key={m} value={m}>{m}</option>
+            ))}
+          </select>
+        </label>
+
+        <label className="block text-[11px] font-bold text-obsidian/65">
+          生成内容
+          <select
+            value={aiTextMode}
+            onChange={e => setAiTextMode(e.target.value)}
+            disabled={aiAssistBusy}
+            aria-label="选择生成范围"
+            className="mt-1 w-full min-h-[44px] rounded-xl bg-white border border-black/[0.08] px-3 py-2 text-xs font-semibold text-obsidian outline-none focus:border-plum"
+          >
+            <option value="all">示例对话 + 开端（各 3 条）</option>
+            <option value="dialogues">仅生成 3 组示例对话</option>
+            <option value="openers">仅生成 3 条故事开端</option>
+          </select>
+        </label>
+
+        <label className={`block text-[11px] font-bold text-obsidian/65 ${compact ? 'sm:col-span-2' : ''}`}>
+          补充氛围 / 剧情方向（可选）
+          <input
+            value={aiHint}
+            onChange={e => setAiHint(e.target.value)}
+            disabled={aiAssistBusy}
+            maxLength={240}
+            placeholder="例如：雨夜加班后顺路接你、嘴硬但偷偷给你留热饮"
+            className="mt-1 w-full min-h-[44px] rounded-xl bg-white border border-black/[0.08] px-3 py-2 text-xs font-normal text-obsidian outline-none focus:border-plum"
+          />
+        </label>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => handleAiTextAssist()}
+          disabled={aiAssistBusy || (aiStatus.loaded && !aiStatus.configured)}
+          className="btn-primary min-h-[44px] px-4 py-2 text-xs inline-flex items-center gap-1.5 disabled:opacity-50"
+        >
+          <AppIcon name="refresh" size={13} />
+          {aiAssistBusy ? '正在生成人设对话…' : '一键 AI 生成'}
+        </button>
+        <button
+          type="button"
+          onClick={addDialogueItem}
+          disabled={exampleDialogues.length >= 6}
+          className="btn-ghost min-h-[44px] px-3.5 py-2 text-xs inline-flex items-center gap-1 disabled:opacity-50"
+        >
+          <AppIcon name="add" size={12} /> 手动加一组对话
+        </button>
+        <button
+          type="button"
+          onClick={addStarterItem}
+          disabled={storyStarters.length >= 6}
+          className="btn-ghost min-h-[44px] px-3.5 py-2 text-xs inline-flex items-center gap-1 disabled:opacity-50"
+        >
+          <AppIcon name="add" size={12} /> 手动加一条开端
+        </button>
+      </div>
+
+      {aiTextError && (
+        <div role="alert" className="rounded-xl bg-rose-50 border border-rose-200/70 p-3 text-xs text-rose-700">
+          {aiTextError}
+        </div>
+      )}
+      {aiTextSuccess && (
+        <div className="rounded-xl bg-lavender/75 border border-plum/15 p-3 text-xs text-plum font-medium">
+          {aiTextSuccess}
+        </div>
+      )}
+
+      {(exampleDialogues.length > 0 || storyStarters.length > 0) && (
+        <div className="grid grid-cols-1 gap-4 pt-2 border-t border-black/[0.06]">
+          {exampleDialogues.length > 0 && (
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-obsidian">示例对话（{exampleDialogues.length} 组 · 可直接编辑）</span>
+                <button
+                  type="button"
+                  onClick={() => handleAiTextAssist('dialogues')}
+                  disabled={aiAssistBusy || (aiStatus.loaded && !aiStatus.configured)}
+                  className="text-[11px] font-semibold text-plum hover:opacity-80 disabled:opacity-50"
+                >
+                  仅换一批对话
+                </button>
+              </div>
+              {exampleDialogues.map((dlg, idx) => (
+                <div key={idx} className="rounded-xl bg-white border border-black/[0.06] p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-lavender text-plum">
+                      示例 #{idx + 1}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => removeDialogueItem(idx)}
+                      className="text-[11px] font-semibold text-rose-500 hover:text-rose-600 inline-flex items-center gap-1"
+                    >
+                      <AppIcon name="delete" size={11} /> 移除
+                    </button>
+                  </div>
+                  <input
+                    value={dlg.user || ''}
+                    onChange={e => updateDialogueItem(idx, 'user', e.target.value)}
+                    placeholder="你说的话（如：今天累坏了，懒得做饭）"
+                    className="w-full rounded-lg bg-surface border border-black/[0.06] px-3 py-2 text-xs text-obsidian outline-none focus:border-plum"
+                  />
+                  <textarea
+                    value={dlg.ai || ''}
+                    onChange={e => updateDialogueItem(idx, 'ai', e.target.value)}
+                    rows={2}
+                    placeholder="角色贴合人设的回复"
+                    className="w-full rounded-lg bg-surface border border-black/[0.06] px-3 py-2 text-xs text-obsidian outline-none focus:border-plum resize-y"
+                  />
+                </div>
+              ))}
+            </div>
+          )}
+
+          {storyStarters.length > 0 && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-obsidian">故事开端建议（{storyStarters.length} 条 · 可直接编辑）</span>
+                <button
+                  type="button"
+                  onClick={() => handleAiTextAssist('openers')}
+                  disabled={aiAssistBusy || (aiStatus.loaded && !aiStatus.configured)}
+                  className="text-[11px] font-semibold text-plum hover:opacity-80 disabled:opacity-50"
+                >
+                  仅换一批开端
+                </button>
+              </div>
+              {storyStarters.map((starter, idx) => (
+                <div key={idx} className="flex items-start gap-2 rounded-xl bg-white border border-black/[0.06] p-2.5">
+                  <span className="mt-2 px-2 py-0.5 rounded-full bg-surface text-[10px] font-bold text-obsidian/65 shrink-0">
+                    #{idx + 1}
+                  </span>
+                  <textarea
+                    value={starter}
+                    onChange={e => updateStarterItem(idx, e.target.value)}
+                    rows={2}
+                    placeholder="输入一条可直接发出开聊的故事开端…"
+                    className="flex-1 rounded-lg bg-surface border border-black/[0.06] px-3 py-2 text-xs text-obsidian outline-none focus:border-plum resize-y"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => removeStarterItem(idx)}
+                    aria-label={`移除第 ${idx + 1} 条开端`}
+                    className="mt-1 px-2.5 py-2 rounded-lg text-[11px] font-semibold text-rose-500 hover:bg-rose-50 shrink-0"
+                  >
+                    <AppIcon name="delete" size={12} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  )
+
   return (
     <AppShell>
       <div className="px-4 sm:px-6 lg:px-8 flex flex-col md:flex-row md:items-end md:justify-between gap-3 [&_button]:min-h-[44px]">
@@ -766,6 +1167,14 @@ export default function WorkshopPage() {
           </button>
         </div>
       </div>
+
+      {aiStatus.loaded && !aiStatus.configured && (
+        <div className="w-full max-w-[1152px] mx-auto px-4 sm:px-6 lg:px-8 mb-4">
+          <div className="rounded-2xl bg-amber-50/90 border border-amber-200/80 px-4 py-3 text-xs text-amber-800 flex flex-wrap items-center justify-between gap-2">
+            <span>当前服务端暂未启用 AI 辅助生成与生图服务，不影响正常手动创作、本地保存与发布。</span>
+          </div>
+        </div>
+      )}
 
       {step === 1 && <div className="w-full max-w-[896px] mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
       <div className="min-w-0 space-y-6">
@@ -2130,6 +2539,22 @@ export default function WorkshopPage() {
           </section>
         </details>
           </details>
+        <details className="mt-6 rounded-2xl bg-white border border-black/[0.06] p-4">
+          <summary className="cursor-pointer text-sm font-bold text-obsidian flex items-center justify-between gap-2 min-h-[44px]">
+            <span className="inline-flex items-center gap-1.5">
+              <AppIcon name="smail" size={15} className="text-plum" />
+              AI 辅助生成示例对话与故事开端（可选）
+            </span>
+            <span className="text-[11px] font-semibold text-plum">
+              {exampleDialogues.length || storyStarters.length
+                ? `已备好 ${exampleDialogues.length} 组对话 · ${storyStarters.length} 条开端`
+                : '展开配置'}
+            </span>
+          </summary>
+          <div className="mt-4">
+            {renderAiTextAssistCard({ compact: true })}
+          </div>
+        </details>
         <section className="mt-6 rounded-2xl bg-white border border-dashed border-plum/25 p-5 space-y-3">
           <div className="text-sm font-bold text-obsidian">生成完整档案</div>
           <p className="text-xs text-obsidian/60">当前缺少：{missingRequired.length ? missingRequired.join('、') : '无'}。</p>
@@ -2277,22 +2702,27 @@ export default function WorkshopPage() {
             )
           })}
           </div>
+          {renderAiTextAssistCard()}
           </div>
 
           <aside className="min-w-0 space-y-5">
             <section className="rounded-2xl bg-surface/90 border border-black/[0.06] p-4 space-y-4">
               <div>
                 <div className="text-xs font-bold text-obsidian inline-flex items-center gap-1.5"><AppIcon name="picture" size={14} className="text-plum" />角色立绘 / 作品封面</div>
-                <p className="text-[11px] text-obsidian/50 mt-1">5:7 透明立绘预览，发布至广场时使用。</p>
+                <p className="text-[11px] text-obsidian/50 mt-1">5:7 透明立绘预览，支持本地上传或 AI 一键绘制，发布至广场时使用。</p>
               </div>
-              <div className="flex justify-center">
+              <div className="flex flex-col items-center">
                 <label className="relative block w-full max-w-[240px] aspect-[5/7] rounded-2xl overflow-hidden border border-dashed border-plum/35 cursor-pointer" style={{ background: 'radial-gradient(circle at 50% 36%, #fce7e9, #aa97c9 70%, #554c85)' }}>
-                  <input type="file" accept="image/*" onChange={handleCoverUpload} disabled={uploadingCover} className="sr-only" aria-label="上传角色图片" />
+                  <input type="file" accept="image/*" onChange={handleCoverUpload} disabled={uploadingCover || aiImageBusy} className="sr-only" aria-label="上传角色图片" />
                   {coverImage ? <img src={coverImage} alt="角色封面预览" className="w-full h-full object-contain p-1" /> : <div className="w-full h-full grid place-items-center text-center p-3 text-xs font-bold text-obsidian">上传角色图片</div>}
-                  {uploadingCover && <span className="absolute inset-0 grid place-items-center bg-black/60 text-white text-xs font-bold">正在抠出人物…</span>}
+                  {(uploadingCover || aiImageBusy) && (
+                    <span className="absolute inset-0 grid place-items-center bg-black/60 text-white text-xs font-bold">
+                      {aiImageBusy ? 'AI 正在绘制立绘…' : '正在抠出人物…'}
+                    </span>
+                  )}
                 </label>
                 {coverImage && (
-                  <button type="button" onClick={() => { setCoverImage(''); setPublishedId(null) }} className="mt-2 px-3 py-1.5 rounded-full bg-white border border-black/[0.08] text-[11px] font-semibold text-obsidian/70 hover:text-rose-600 transition">
+                  <button type="button" onClick={() => { setCoverImage(''); setPublishedId(null) }} className="mt-2 min-h-[44px] px-4 py-1.5 rounded-full bg-white border border-black/[0.08] text-[11px] font-semibold text-obsidian/70 hover:text-rose-600 transition">
                     清除封面
                   </button>
                 )}
@@ -2300,6 +2730,93 @@ export default function WorkshopPage() {
               <div className="flex flex-wrap gap-2">
                 {SAMPLE_COVERS.map(sc => <button key={sc.src} type="button" onClick={() => { setCoverImage(sc.src); setPublishedId(null) }} className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold ${coverImage === sc.src ? 'bg-obsidian text-white' : 'bg-white text-obsidian/75 border-black/[0.08]'}`}><img src={sc.src} alt={sc.label} className="w-4 h-4 rounded object-contain inline-block mr-1" />{sc.label}</button>)}
               </div>
+
+              <div className="rounded-xl bg-white border border-plum/15 p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-plum inline-flex items-center gap-1">
+                    <AppIcon name="picture" size={12} /> AI 生成封面 / 头像
+                  </span>
+                  <span className="text-[10px] font-semibold text-obsidian/50">
+                    {aiImageKind === 'avatar' ? '1:1 · 1K' : '3:4 · 2K'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5" role="group" aria-label="选择 AI 生图类型">
+                  <button
+                    type="button"
+                    onClick={() => handleAiImageKindChange('cover')}
+                    disabled={aiImageBusy}
+                    aria-pressed={aiImageKind === 'cover'}
+                    className={`min-h-[44px] px-2 py-1.5 rounded-xl text-[11px] font-bold border transition ${
+                      aiImageKind === 'cover'
+                        ? 'bg-obsidian text-white border-obsidian'
+                        : 'bg-surface text-obsidian/75 border-black/[0.06]'
+                    }`}
+                  >
+                    封面立绘 3:4
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleAiImageKindChange('avatar')}
+                    disabled={aiImageBusy}
+                    aria-pressed={aiImageKind === 'avatar'}
+                    className={`min-h-[44px] px-2 py-1.5 rounded-xl text-[11px] font-bold border transition ${
+                      aiImageKind === 'avatar'
+                        ? 'bg-obsidian text-white border-obsidian'
+                        : 'bg-surface text-obsidian/75 border-black/[0.06]'
+                    }`}
+                  >
+                    肖像头像 1:1
+                  </button>
+                </div>
+                <label className="block text-[11px] font-bold text-obsidian/65">
+                  绘图模型
+                  <select
+                    value={aiImageModel}
+                    onChange={e => setAiImageModel(e.target.value)}
+                    disabled={aiImageBusy}
+                    aria-label="选择 AI 生图模型"
+                    className="mt-1 w-full min-h-[44px] rounded-xl bg-surface border border-black/[0.08] px-3 py-2 text-xs font-semibold text-obsidian outline-none focus:border-plum"
+                  >
+                    {aiStatus.imageModels.map(m => (
+                      <option key={m} value={m}>{m}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block text-[11px] font-bold text-obsidian/65">
+                  画风 / 画面补充词（可选）
+                  <input
+                    value={imagePromptNote}
+                    onChange={e => setImagePromptNote(e.target.value)}
+                    disabled={aiImageBusy}
+                    maxLength={240}
+                    placeholder="例如：黑色风衣、冷白逆光、雨夜街景"
+                    className="mt-1 w-full min-h-[44px] rounded-xl bg-surface border border-black/[0.08] px-3 py-2 text-xs font-normal text-obsidian outline-none focus:border-plum"
+                  />
+                </label>
+                <p className="text-[10px] leading-relaxed text-obsidian/50">
+                  自动附带合规约束：成年角色、人物居中、无文字水印、全年龄向安全审美。
+                </p>
+                <button
+                  type="button"
+                  onClick={handleAiImageGenerate}
+                  disabled={aiImageBusy || uploadingCover || (aiStatus.loaded && !aiStatus.configured)}
+                  className="btn-primary w-full min-h-[44px] px-3 py-2 text-xs inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
+                >
+                  <AppIcon name="picture" size={13} />
+                  {aiImageBusy ? 'AI 绘制中（约 10-30 秒）…' : `AI 生成${aiImageKind === 'avatar' ? '肖像头像' : '封面立绘'}`}
+                </button>
+                {aiImageError && (
+                  <div role="alert" className="rounded-xl bg-rose-50 border border-rose-200/70 p-2.5 text-[11px] text-rose-700">
+                    {aiImageError}
+                  </div>
+                )}
+                {aiImageSuccess && (
+                  <div className="rounded-xl bg-lavender/75 border border-plum/15 p-2.5 text-[11px] text-plum font-medium">
+                    {aiImageSuccess}
+                  </div>
+                )}
+              </div>
+
               <label className="block text-[11px] font-bold text-obsidian/65">发布署名<input value={authorName} onChange={e => { setAuthorName(e.target.value); setPublishedId(null) }} className="mt-1 w-full rounded-xl bg-white border border-black/[0.08] px-3 py-2 text-xs font-normal" placeholder="如：阿满 / 你的共创昵称" /></label>
               {uploadError && (
                 <div className="space-y-2">

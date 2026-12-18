@@ -1,10 +1,12 @@
-// 内存令牌桶限流（验证码 / 登录 / 投稿 / 举报 / MCP）
+// 内存令牌桶限流（验证码 / 登录 / 投稿 / 举报 / MCP / AI 辅助）
 //
 // 规格要求：
 // - POST /api/auth/email-code：同 IP 10 次/10 分钟，同邮箱同用途 1 次/60 秒
 // - POST /api/auth/login、/api/auth/reset-password：同 IP 20 次/10 分钟
 // - POST /api/personas、/api/reports：同用户 10 次/小时
 // - POST /mcp/:userKey：同 Token 120 次/分钟（超限 429 或 JSON-RPC -32029）
+// - POST /api/ai/workshop-assist：同用户 20 次/10 分钟
+// - POST /api/ai/generate-image：同用户 10 次/10 分钟
 //
 // 纯内存实现，进程重启即清零（单实例部署假设）。
 
@@ -48,6 +50,8 @@ export const RULES = {
   loginIp: { capacity: 20, refillMs: 30 * 1000 },            // 同 IP 20 次/10 分钟
   publishUser: { capacity: 10, refillMs: 60 * 60 * 1000 },   // 同用户 10 次/小时
   mcpToken: { capacity: 120, refillMs: 1000 },               // 同 Token 120 次/分钟
+  aiTextUser: { capacity: 20, refillMs: 30 * 1000 },         // 同用户 20 次/10 分钟
+  aiImageUser: { capacity: 10, refillMs: 60 * 1000 },        // 同用户 10 次/10 分钟
 }
 
 export function resetRateLimits() {

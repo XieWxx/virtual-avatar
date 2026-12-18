@@ -54,25 +54,16 @@ function normalize(text) {
 }
 
 /**
- * 人设机审预检。
- * @param {object} payload 前端 workshopPreviewToCharacter 产出的人设对象
+ * 文本机审预检（红线词、运营自定义违禁词、导流词、外链拦截）。
+ * @param {unknown} input 任意文本、数组或对象
  * @param {object} options { extraBannedWords: string[] }
  * @returns {{ passed:boolean, riskLevel:'low'|'medium'|'high', reasons:string[] }}
  */
-export function precheckPersona(payload, options = {}) {
+export function checkTextModeration(input, options = {}) {
   const reasons = []
   const extra = Array.isArray(options.extraBannedWords) ? options.extraBannedWords : []
-
-  const age = Number(payload?.age)
-  if (!Number.isFinite(age) || !Number.isInteger(age)) {
-    reasons.push('age 必须为整数')
-  } else if (age < MIN_AGE) {
-    reasons.push(`角色年龄必须 >= ${MIN_AGE} 岁（当前 ${age} 岁）`)
-  } else if (age > MAX_AGE) {
-    reasons.push(`角色年龄必须 <= ${MAX_AGE} 岁（当前 ${age} 岁）`)
-  }
-
-  const haystack = normalize(collectText(payload).join('\n'))
+  const rawText = typeof input === 'string' ? input : collectText(input).join('\n')
+  const haystack = normalize(rawText)
 
   for (const word of HARD_BANNED_WORDS) {
     if (haystack.includes(normalize(word))) {
@@ -91,8 +82,39 @@ export function precheckPersona(payload, options = {}) {
     }
   }
   // 外链拦截
-  if (/(https?:\/\/|www\.)/i.test(collectText(payload).join('\n'))) {
-    reasons.push('人设内容不得包含外部链接')
+  if (/(https?:\/\/|www\.)/i.test(rawText)) {
+    reasons.push('内容不得包含外部链接')
+  }
+
+  const unique = [...new Set(reasons)]
+  return {
+    passed: unique.length === 0,
+    riskLevel: unique.length === 0 ? 'low' : (unique.length > 2 ? 'high' : 'medium'),
+    reasons: unique,
+  }
+}
+
+/**
+ * 人设机审预检。
+ * @param {object} payload 前端 workshopPreviewToCharacter 产出的人设对象
+ * @param {object} options { extraBannedWords: string[] }
+ * @returns {{ passed:boolean, riskLevel:'low'|'medium'|'high', reasons:string[] }}
+ */
+export function precheckPersona(payload, options = {}) {
+  const reasons = []
+
+  const age = Number(payload?.age)
+  if (!Number.isFinite(age) || !Number.isInteger(age)) {
+    reasons.push('age 必须为整数')
+  } else if (age < MIN_AGE) {
+    reasons.push(`角色年龄必须 >= ${MIN_AGE} 岁（当前 ${age} 岁）`)
+  } else if (age > MAX_AGE) {
+    reasons.push(`角色年龄必须 <= ${MAX_AGE} 岁（当前 ${age} 岁）`)
+  }
+
+  const textAudit = checkTextModeration(payload, options)
+  for (const reason of textAudit.reasons) {
+    reasons.push(reason === '内容不得包含外部链接' ? '人设内容不得包含外部链接' : reason)
   }
 
   const unique = [...new Set(reasons)]

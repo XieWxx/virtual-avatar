@@ -563,11 +563,30 @@ export function normalizeApiPersona(raw, fallback = null) {
           { label: '强势管他', tone: '你定规矩、他乖乖照做', catch: catchText, opening: catchText, emergency: '别生气，都听你的。' },
           { label: '撒娇被管', tone: '黏人讨宠、一哄就好', catch: catchText, opening: catchText, emergency: '抱一下就好了。' },
         ]
+  const rawExampleDialogues = Array.isArray(raw.exampleDialogues)
+    ? raw.exampleDialogues
+    : Array.isArray(fallback?.exampleDialogues)
+    ? fallback.exampleDialogues
+    : []
+  const exampleDialogues = rawExampleDialogues
+    .map(item => (item && typeof item === 'object'
+      ? { user: String(item.user || '').trim(), ai: String(item.ai || '').trim() }
+      : null))
+    .filter(item => item && (item.user || item.ai))
+  const rawStoryStarters = Array.isArray(raw.storyStarters)
+    ? raw.storyStarters
+    : Array.isArray(fallback?.storyStarters)
+    ? fallback.storyStarters
+    : []
+  const storyStarters = rawStoryStarters
+    .map(item => String(item || '').trim())
+    .filter(Boolean)
   return {
     ...(fallback || {}),
     ...raw,
     uses: Number(raw.uses ?? raw.usesCount ?? fallback?.uses ?? 0),
     likes: Number(raw.likes ?? raw.likesCount ?? fallback?.likes ?? 0),
+    savesCount: Number(raw.savesCount ?? raw.saves ?? fallback?.savesCount ?? 0),
     likedByMe: Boolean(raw.likedByMe ?? fallback?.likedByMe),
     savedByMe: Boolean(raw.savedByMe ?? fallback?.savedByMe),
     isUserPublished: Boolean(raw.isUserPublished || raw.sourceType === 'user_custom'),
@@ -587,6 +606,8 @@ export function normalizeApiPersona(raw, fallback = null) {
     positions,
     rules: Array.isArray(raw.rules) ? raw.rules : (fallback?.rules || []),
     quotes: Array.isArray(raw.quotes) ? raw.quotes : (fallback?.quotes || []),
+    exampleDialogues,
+    storyStarters,
     memories: Array.isArray(raw.memories) ? raw.memories : (fallback?.memories || []),
     socialCircle: Array.isArray(raw.socialCircle) ? raw.socialCircle : (fallback?.socialCircle || []),
     tags: Array.isArray(raw.tags) ? raw.tags : (fallback?.tags || []),
@@ -695,6 +716,11 @@ export async function syncPersonasFromApi() {
               shortCode: item.shortCode || existing.shortCode || '',
               uses: item.usesCount ?? existing.uses,
               likes: item.likesCount ?? existing.likes,
+              savesCount: item.savesCount ?? existing.savesCount ?? 0,
+              likedByMe: item.likedByMe !== undefined ? Boolean(item.likedByMe) : Boolean(existing.likedByMe),
+              savedByMe: item.savedByMe !== undefined ? Boolean(item.savedByMe) : Boolean(existing.savedByMe),
+              exampleDialogues: Array.isArray(item.exampleDialogues) && item.exampleDialogues.length > 0 ? item.exampleDialogues : existing.exampleDialogues,
+              storyStarters: Array.isArray(item.storyStarters) && item.storyStarters.length > 0 ? item.storyStarters : existing.storyStarters,
               coverImage: item.coverImage || existing.coverImage || '',
               isCustomCover: typeof item.isCustomCover === 'boolean' ? item.isCustomCover : existing.isCustomCover,
               grad: item.grad || existing.grad || '',
@@ -882,6 +908,8 @@ export async function publishPersonaViaApi(persona, { isEdit = false, turnstileT
     relationship: persona.relationship || {},
     rules: persona.rules || [],
     quotes: persona.quotes || [],
+    exampleDialogues: Array.isArray(persona.exampleDialogues) ? persona.exampleDialogues : [],
+    storyStarters: Array.isArray(persona.storyStarters) ? persona.storyStarters : [],
     groupCast: persona.groupCast || [],
     stickers: persona.stickers || [],
     achievements: persona.achievements || [],
@@ -1255,6 +1283,14 @@ export function workshopPreviewToCharacter(cfg, preview, existingId = null) {
         : []),
     ],
     rules: preview.rules || [],
+    exampleDialogues: Array.isArray(cfg.exampleDialogues)
+      ? cfg.exampleDialogues
+          .map(d => (d && typeof d === 'object' ? { user: String(d.user || '').trim(), ai: String(d.ai || '').trim() } : null))
+          .filter(d => d && (d.user || d.ai))
+      : [],
+    storyStarters: Array.isArray(cfg.storyStarters)
+      ? cfg.storyStarters.map(s => String(s || '').trim()).filter(Boolean)
+      : [],
     bondSchema: (
       Array.isArray(cfg.bondMetrics) && cfg.bondMetrics.length > 0
         ? cfg.bondMetrics
