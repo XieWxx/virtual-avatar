@@ -973,8 +973,8 @@ export default function WorkshopPage() {
         )}
       </div>
 
-      <div className={`grid grid-cols-1 ${compact ? 'sm:grid-cols-2' : 'sm:grid-cols-[180px_180px_1fr]'} gap-2.5 items-end`}>
-        <label className="block text-[11px] font-bold text-obsidian/65">
+      <div className={`grid grid-cols-1 ${compact ? 'sm:grid-cols-2' : 'xl:grid-cols-[minmax(0,180px)_minmax(0,180px)_minmax(0,1fr)]'} gap-2.5 items-end`}>
+        <label className="block min-w-0 text-[11px] font-bold text-obsidian/65">
           文本模型
           <select
             value={aiTextModel}
@@ -989,7 +989,7 @@ export default function WorkshopPage() {
           </select>
         </label>
 
-        <label className="block text-[11px] font-bold text-obsidian/65">
+        <label className="block min-w-0 text-[11px] font-bold text-obsidian/65">
           生成内容
           <select
             value={aiTextMode}
@@ -1004,7 +1004,7 @@ export default function WorkshopPage() {
           </select>
         </label>
 
-        <label className={`block text-[11px] font-bold text-obsidian/65 ${compact ? 'sm:col-span-2' : ''}`}>
+        <label className={`block min-w-0 text-[11px] font-bold text-obsidian/65 ${compact ? 'sm:col-span-2' : ''}`}>
           补充氛围 / 剧情方向（可选）
           <input
             value={aiHint}
@@ -1126,7 +1126,7 @@ export default function WorkshopPage() {
                     onChange={e => updateStarterItem(idx, e.target.value)}
                     rows={2}
                     placeholder="输入一条可直接发出开聊的故事开端…"
-                    className="flex-1 rounded-lg bg-surface border border-black/[0.06] px-3 py-2 text-xs text-obsidian outline-none focus:border-plum resize-y"
+                    className="flex-1 min-w-0 rounded-lg bg-surface border border-black/[0.06] px-3 py-2 text-xs text-obsidian outline-none focus:border-plum resize-y"
                   />
                   <button
                     type="button"
@@ -1147,12 +1147,12 @@ export default function WorkshopPage() {
 
   return (
     <AppShell>
-      <div className="px-4 sm:px-6 lg:px-8 flex flex-col md:flex-row md:items-end md:justify-between gap-3 [&_button]:min-h-[44px]">
+      <div className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-3 [&_button]:min-h-[44px]">
         <PageHead
           title="创作工坊"
           subtitle="两步完成：快速设定 → 预览与保存"
         />
-        <nav aria-label="创作步骤" className="mb-5 flex items-center gap-2 rounded-2xl bg-white border border-black/[0.06] p-2 text-sm font-bold">
+        <nav aria-label="创作步骤" className="mb-5 flex flex-wrap items-center gap-2 rounded-2xl bg-white border border-black/[0.06] p-2 text-sm font-bold">
           <span aria-current={step === 1 ? 'step' : undefined} className={`min-h-[44px] inline-flex items-center px-3 rounded-xl ${step === 1 ? 'bg-obsidian text-white' : 'text-obsidian/50'}`}>1 快速设定</span>
           <span className="text-obsidian/30">→</span>
           <span aria-current={step === 2 ? 'step' : undefined} className={`min-h-[44px] inline-flex items-center px-3 rounded-xl ${step === 2 ? 'bg-obsidian text-white' : 'text-obsidian/50'}`}>2 完整档案与发布</span>
@@ -2564,14 +2564,14 @@ export default function WorkshopPage() {
       </div>
       </div>}
       {/* 完整档案与发布（外貌 / 背景 / 日常 / 情绪 / 规则全补齐，支持改单项不重填） */}
-      {step === 2 && generated && (<section className="w-full max-w-[1152px] mx-auto mt-8 px-4 sm:px-6 lg:px-8 bg-white rounded-[20px] sm:rounded-[24px] p-5 sm:p-6 lg:p-7 border border-black/[0.06] min-w-0" aria-labelledby="workshop-preview-title">
-        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 pb-5 border-b border-black/[0.06]">
-          <div>
+      {step === 2 && generated && (<section className="w-full mt-8 bg-white rounded-[20px] sm:rounded-[24px] p-5 sm:p-6 lg:p-7 border border-black/[0.06] min-w-0" aria-labelledby="workshop-preview-title">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 pb-5 border-b border-black/[0.06]">
+          <div className="min-w-0 break-words">
             <div className="text-[11px] font-bold tracking-widest text-[#8b84b8]">
               完整档案与发布 · 系统已展开至约 2000 字（外貌 · 背景 · 日常 · 四维情绪 · 规则全补齐）
             </div>
             <h2 ref={previewHeadingRef} id="workshop-preview-title" tabIndex={-1} className="text-xl font-bold text-obsidian mt-1 flex flex-wrap items-center gap-2.5">
-              <span>{preview.effectiveName} · 完整展开档案</span>
+              <span className="min-w-0 break-words">{preview.effectiveName} · 完整展开档案</span>
               <span className="px-3 py-1 rounded-full text-xs font-bold bg-plum text-white">
                 {preview.wordTarget}
               </span>
@@ -2585,7 +2585,7 @@ export default function WorkshopPage() {
               展开后不满意任何局部细节，直接点该模块右上角「微调这一项」即可原地修改，不用回上面重新填表。
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 min-w-0 lg:justify-end">
             {editedCount > 0 && (
               <button
                 type="button"
@@ -2622,7 +2622,7 @@ export default function WorkshopPage() {
               <div
                 key={sec.id}
                 className={`rounded-2xl p-4 md:p-5 border transition ${
-                  idx === preview.archiveSections.length - 1 ? 'md:col-span-2' : ''
+                  ''
                 } ${
                   sec.isEdited
                     ? 'bg-lavender/45 border-plum/30'
@@ -2630,7 +2630,7 @@ export default function WorkshopPage() {
                 }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
                     <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-obsidian text-white">
                       {sec.category}
                     </span>
@@ -2641,7 +2641,7 @@ export default function WorkshopPage() {
                       </span>
                     )}
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
                     <span className="text-[11px] text-obsidian/45">{charLen} 字</span>
                     {!isEditing && (
                       <button
@@ -2665,7 +2665,7 @@ export default function WorkshopPage() {
                       className="w-full rounded-xl bg-white border border-plum/40 p-3 text-xs leading-relaxed text-obsidian outline-none focus:border-plum resize-y"
                     />
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
                           onClick={() => saveEditSection(sec.id)}
@@ -2694,7 +2694,7 @@ export default function WorkshopPage() {
                     </div>
                   </div>
                 ) : (
-                  <div className="text-xs leading-relaxed text-obsidian/80 whitespace-pre-line">
+                  <div className="text-xs leading-relaxed text-obsidian/80 whitespace-pre-line break-words">
                     {sec.content}
                   </div>
                 )}
@@ -2705,7 +2705,7 @@ export default function WorkshopPage() {
           {renderAiTextAssistCard()}
           </div>
 
-          <aside className="min-w-0 space-y-5">
+          <aside className="min-w-0 space-y-5 break-words">
             <section className="rounded-2xl bg-surface/90 border border-black/[0.06] p-4 space-y-4">
               <div>
                 <div className="text-xs font-bold text-obsidian inline-flex items-center gap-1.5"><AppIcon name="picture" size={14} className="text-plum" />角色立绘 / 作品封面</div>
@@ -2768,7 +2768,7 @@ export default function WorkshopPage() {
                     肖像头像 1:1
                   </button>
                 </div>
-                <label className="block text-[11px] font-bold text-obsidian/65">
+                <label className="block min-w-0 text-[11px] font-bold text-obsidian/65">
                   绘图模型
                   <select
                     value={aiImageModel}
@@ -2782,7 +2782,7 @@ export default function WorkshopPage() {
                     ))}
                   </select>
                 </label>
-                <label className="block text-[11px] font-bold text-obsidian/65">
+                <label className="block min-w-0 text-[11px] font-bold text-obsidian/65">
                   画风 / 画面补充词（可选）
                   <input
                     value={imagePromptNote}
@@ -2817,7 +2817,7 @@ export default function WorkshopPage() {
                 )}
               </div>
 
-              <label className="block text-[11px] font-bold text-obsidian/65">发布署名<input value={authorName} onChange={e => { setAuthorName(e.target.value); setPublishedId(null) }} className="mt-1 w-full rounded-xl bg-white border border-black/[0.08] px-3 py-2 text-xs font-normal" placeholder="如：阿满 / 你的共创昵称" /></label>
+              <label className="block min-w-0 text-[11px] font-bold text-obsidian/65">发布署名<input value={authorName} onChange={e => { setAuthorName(e.target.value); setPublishedId(null) }} className="mt-1 w-full rounded-xl bg-white border border-black/[0.08] px-3 py-2 text-xs font-normal" placeholder="如：阿满 / 你的共创昵称" /></label>
               {uploadError && (
                 <div className="space-y-2">
                   <div className="text-[11px] font-semibold text-rose-600">{uploadError}</div>
