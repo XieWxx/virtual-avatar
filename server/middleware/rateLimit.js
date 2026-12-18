@@ -51,6 +51,8 @@ export const RULES = {
   publishUser: { capacity: 10, refillMs: 60 * 60 * 1000 },   // 同用户 10 次/小时
   mcpToken: { capacity: 120, refillMs: 1000 },               // 同 Token 120 次/分钟
   aiTextUser: { capacity: 20, refillMs: 30 * 1000 },         // 同用户 20 次/10 分钟
+  tagSuggestUser: { capacity: 20, refillMs: 60 * 1000 },
+  marketCloneUser: { capacity: 30, refillMs: 60 * 1000 },
   aiImageUser: { capacity: 10, refillMs: 60 * 1000 },        // 同用户 10 次/10 分钟
 }
 

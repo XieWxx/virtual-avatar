@@ -2,7 +2,7 @@ import React from 'react'
 import { TAG_GROUPS } from '../data/tagCatalog'
 import HumanVerification from '../components/HumanVerification'
 import { useRequireAuth } from '../components/AuthDialog'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { AppShell, PageHead } from '../components'
 import FormattedChatContent from '../components/FormattedChatContent'
 import AppIcon from '../icons/AppIcon'
@@ -44,7 +44,7 @@ import {
 } from '../utils/userBonds'
 import { validateBondReactionConsistency } from '../utils/bondRules'
 import { STAGE_TEMPLATES } from '../data/stageTemplates'
-import { ASSETS_UPDATED_EVENT, getStageTemplates, createStageTemplate, getLorebooks, getRulebooks, validateRulebookViaApi } from '../utils/assets'
+import { ASSETS_UPDATED_EVENT, getStageTemplates, createStageTemplate, getLorebooks, getRulebooks, syncAllAssetsFromApi, validateRulebookViaApi } from '../utils/assets'
 import { DEFAULT_GENERATION_HINTS, detectRuleConflicts } from '../utils/ruleConflict'
 
 import {
@@ -214,6 +214,10 @@ export default function WorkshopPage() {
 
   const [showDeep, setShowDeep] = React.useState(false)
   const [showAdvanced, setShowAdvanced] = React.useState(false)
+  const [searchParams] = useSearchParams()
+  const marketKind = searchParams.get('marketKind')
+  const clonedId = searchParams.get('clonedId')
+  const handledCloneRef = React.useRef(null)
   const [assets, setAssets] = React.useState(() => ({ stages: getStageTemplates(), lorebooks: getLorebooks(), rulebooks: getRulebooks() }))
   const [stageTemplateId, setStageTemplateId] = React.useState('')
   const [lorebookIds, setLorebookIds] = React.useState([])
@@ -223,8 +227,11 @@ export default function WorkshopPage() {
   const [assetFeedback, setAssetFeedback] = React.useState('')
   React.useEffect(() => {
     const refresh = () => setAssets({ stages: getStageTemplates(), lorebooks: getLorebooks(), rulebooks: getRulebooks() })
+    const sync = () => syncAllAssetsFromApi().then(refresh).catch(() => {})
     window.addEventListener(ASSETS_UPDATED_EVENT, refresh)
-    return () => window.removeEventListener(ASSETS_UPDATED_EVENT, refresh)
+    window.addEventListener(SESSION_CHANGED_EVENT, sync)
+    sync()
+    return () => { window.removeEventListener(ASSETS_UPDATED_EVENT, refresh); window.removeEventListener(SESSION_CHANGED_EVENT, sync) }
   }, [])
   const [copied, setCopied] = React.useState(false)
   const [saved, setSaved] = React.useState(false)
@@ -655,6 +662,20 @@ export default function WorkshopPage() {
     setKnownClues(Array.isArray(cluesVal) ? cluesVal.map(item => ({ ...item })) : [])
     setSaved(false)
   }
+  React.useEffect(() => {
+    if (!marketKind || !clonedId) return
+    const key = `${marketKind}:${clonedId}`
+    if (handledCloneRef.current === key) return
+    const collection = marketKind === 'stage_template' ? assets.stages : marketKind === 'lorebook' ? assets.lorebooks : marketKind === 'rulebook' ? assets.rulebooks : []
+    const found = collection.find(item => String(item.id) === clonedId)
+    if (!found) return
+    handledCloneRef.current = key
+    setShowAdvanced(true)
+    if (marketKind === 'stage_template') selectStage(clonedId)
+    if (marketKind === 'lorebook') { setLorebookIds(ids => ids.includes(clonedId) ? ids : [...ids, clonedId]); setSaved(false) }
+    if (marketKind === 'rulebook') { setRulebookIds(ids => ids.includes(clonedId) ? ids : [...ids, clonedId]); setSaved(false) }
+    setAssetFeedback(`已从公开市场导入并选中：${found.title || found.name}`)
+  }, [assets, marketKind, clonedId])
   const saveStageTemplate = async () => {
     try {
       await createStageTemplate({ title: `${name.trim() || '我的'}舞台`, worldview: worldview === '__custom__' ? customWorldviewName : worldview, subScene: subScene === '__custom__' ? customSubScene : subScene, description: '', visibility: 'private', content: { props: customProps.split(/[、,，]/).map(item => item.trim()).filter(Boolean), languageRule: customLanguageRule, knownClues: currentKnownClues } })
@@ -745,9 +766,12 @@ export default function WorkshopPage() {
     setAiImageSuccess('')
   }
 
+  const ageCandidates = [preview?.age, ...(playMode === '群像' ? cast.map(member => member.age) : [])].map(Number)
+  const safeAdultAge = Math.max(24, ageCandidates.find(age => Number.isFinite(age) && age >= 24) ?? 24)
+
   const buildAiPersonaContext = () => ({
     name: String(name || preview.effectiveName || '').trim(),
-    age: 25,
+    age: safeAdultAge,
     category: preview.effectiveType || type,
     playMode,
     tagline: String(quote || preview.effectiveQuote || '').trim(),
@@ -783,7 +807,7 @@ export default function WorkshopPage() {
       const res = await generateWorkshopAssist({
         model: aiTextModel,
         mode: targetMode,
-        age: 25,
+        age: safeAdultAge,
         hint: aiHint.trim(),
         persona: buildAiPersonaContext(),
       })
@@ -820,7 +844,7 @@ export default function WorkshopPage() {
         model: aiImageModel,
         ratio,
         size,
-        age: 25,
+        age: safeAdultAge,
         prompt: [...imageStyles, imagePromptNote.trim()].filter(Boolean).join('，'),
         persona: buildAiPersonaContext(),
       })
@@ -1511,6 +1535,7 @@ export default function WorkshopPage() {
             </summary>
           <section className="rounded-2xl bg-white border border-plum/20 p-5 space-y-4 min-w-0">
             <h2 className="text-base font-bold">资产配置</h2>
+            <div className="flex flex-wrap items-center gap-3"><Link to="/app/market" className="inline-flex min-h-[44px] items-center text-plum underline">去公开资产市场挑选并复用</Link><button type="button" className="btn-ghost min-h-[44px] px-4" onClick={async () => { try { await syncAllAssetsFromApi(); setAssets({ stages: getStageTemplates(), lorebooks: getLorebooks(), rulebooks: getRulebooks() }); setAssetFeedback('可用资产已刷新。') } catch (error) { setAssetFeedback(error?.message || '刷新失败，请检查网络连接。') } }}>刷新可用资产</button></div>
             <label className="block text-xs font-bold">舞台模板<select value={stageTemplateId} onChange={event => selectStage(event.target.value)} className="mt-2 w-full min-w-0 min-h-[44px] rounded-xl border px-3"><option value="">不使用模板</option><optgroup label="系统预设">{STAGE_TEMPLATES.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}</optgroup><optgroup label="我的模板">{assets.stages.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}</optgroup></select></label>
             <button type="button" onClick={saveStageTemplate} className="btn-ghost min-h-[44px] px-4">将当前舞台存为我的模板</button>
             {[['世界书', assets.lorebooks, lorebookIds, setLorebookIds], ['规则书', assets.rulebooks, rulebookIds, setRulebookIds]].map(([label, items, ids, setter]) => <fieldset key={label} className="min-w-0"><legend className="text-xs font-bold">挂载{label}</legend>{items.length ? <div className="grid sm:grid-cols-2 gap-2 mt-2">{items.map(item => <label key={item.id} className="flex items-center gap-2 min-w-0 min-h-[44px] rounded-xl border px-3 text-xs"><input type="checkbox" checked={ids.includes(item.id)} onChange={() => setter(old => old.includes(item.id) ? old.filter(id => id !== item.id) : [...old, item.id])} /><span className="min-w-0 break-words">{item.title || item.name}</span></label>)}</div> : <p className="mt-2 text-xs">暂无{label}，<Link className="text-plum underline" to="/app/mine?section=assets">前往创建</Link></p>}</fieldset>)}

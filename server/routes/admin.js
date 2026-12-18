@@ -65,9 +65,34 @@ export function registerAdminRoutes(router) {
         pendingReports,
         totalUsers,
         totalMcpConnected,
+        pendingTagSuggestions: Number(ctx.db.scalar("SELECT COUNT(*) FROM persona_tag_suggestions WHERE status='pending'")||0),
+        pendingMarketAssets: ['lorebooks','rulebooks','stage_templates'].reduce((n,t)=>n+Number(ctx.db.scalar(`SELECT COUNT(*) FROM ${t} WHERE audit_status='pending_review' AND deleted_at IS NULL`)||0),0),
       },
       recentActivity,
     }
+  })
+
+  const assetTables = { lorebook:'lorebooks', rulebook:'rulebooks', stage_template:'stage_templates' }
+  router.get('/api/admin/assets', ctx => {
+    const user=ctx.resolveUser(); assertAdmin(ctx.req,user.user,ctx.config)
+    const kind=String(ctx.query.kind||'all'), status=String(ctx.query.status||'all')
+    if(kind!=='all' && !assetTables[kind] || !['all','pending_review','approved','rejected','takedown'].includes(status)) throw errors.validation('筛选参数无效')
+    const kinds=kind==='all'?Object.keys(assetTables):[kind]
+    const items=kinds.flatMap(k=>ctx.db.all(`SELECT * FROM ${assetTables[k]} WHERE deleted_at IS NULL AND visibility='public' ${status==='all'?'':'AND audit_status=?'} ORDER BY updated_at DESC LIMIT 200`,...(status==='all'?[]:[status])).map(r=>({id:r.id,kind:k,title:r.title,description:r.description,authorName:r.author_name,visibility:r.visibility,auditStatus:r.audit_status,auditReason:r.audit_reason,clonesCount:r.clones_count,updatedAt:r.updated_at})))
+    return {items:items.sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt))}
+  })
+  router.post('/api/admin/assets/:kind/:id/review', ctx => {
+    const user=ctx.resolveUser(); assertAdmin(ctx.req,user.user,ctx.config)
+    const kind=ctx.params.kind, table=assetTables[kind], decision=String(ctx.body?.decision||''), reason=String(ctx.body?.reason||'').trim()
+    if(!table || !['approve','reject','takedown'].includes(decision) || decision!=='approve' && !reason) throw errors.validation('审核参数无效')
+    const row=ctx.db.get(`SELECT * FROM ${table} WHERE id=? AND deleted_at IS NULL`,ctx.params.id)
+    if(!row) throw errors.notFound()
+    const auditStatus={approve:'approved',reject:'rejected',takedown:'takedown'}[decision], auditReason=decision==='approve'?'':reason, now=new Date().toISOString()
+    ctx.db.tx(()=>{
+      ctx.db.run(`UPDATE ${table} SET audit_status=?,audit_reason=?,updated_at=? WHERE id=?`,auditStatus,auditReason,now,row.id)
+      ctx.db.run('INSERT INTO admin_audit_logs (id,admin_user_id,action,target_type,target_id,detail_json,created_at) VALUES (?,?,?,?,?,?,?)',randomId('al_'),user.userId,'review_market_asset',kind,row.id,JSON.stringify({from:row.audit_status,to:auditStatus,reason:auditReason}),now)
+    })
+    return {kind,id:row.id,auditStatus,auditReason}
   })
 
   /* ---------- 2. 投稿列表 ---------- */

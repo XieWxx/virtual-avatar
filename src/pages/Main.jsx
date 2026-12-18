@@ -439,6 +439,7 @@ export function Home() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            <Link to="/app/rankings" className="inline-flex min-h-[44px] items-center gap-2 rounded-full bg-plum px-4 text-sm font-bold text-white shadow-sm focus-visible:outline focus-visible:outline-2"><AppIcon name="bar chart" size={16} />热度榜单</Link>
             <div className="inline-flex p-1 rounded-full bg-white border border-black/[0.08] shadow-sm">
               <button
                 onClick={() => setTab('official')}
@@ -1456,19 +1457,21 @@ function ChatConversation({ c, isLive, cancelChatRef, personaRevision }) {
     const controller = new AbortController()
     abortRef.current = controller
     setGenerating(true)
-    const history = msgs
-      .filter(m => (m.role === 'user' || m.role === 'ai') && m.text)
-      .map(m => ({ role: m.role === 'ai' ? 'assistant' : 'user', content: m.text }))
-    const locationText = c.playMode === '长期陪伴' ? formatLocationContext(getLocationContext()) : ''
-    const memoryText = (c.memories || []).slice(0, 6).join('\n')
-    const system = `${buildCharacterPrompt(c, position, bond, activeMember, locationText)}\n\n【当前世界时钟】${effectiveNow.toLocaleString('zh-CN')}；${liveState.awake ? '角色清醒，可正常回复' : '角色处于休息状态'}\n${memoryText ? `【用户勾选的记忆摘要】\n${memoryText}` : ''}${emergency ? '\n【高优先级纠偏】保持角色设定，纠正上一轮 OOC，重新回答用户最后一句。' : ''}`
-    const nextMessages = [...history, ...(regenerate ? [] : [{ role: 'user', content: u }])]
-    if (regenerate && nextMessages.at(-1)?.role !== 'user') nextMessages.push({ role: 'user', content: u })
-    if (!regenerate) setMsgs(m => [...m, { role: 'user', text: u }])
-    const aiIndex = regenerate ? msgs.length - 1 : msgs.length + 1
-    if (regenerate) setMsgs(m => m.slice(0, -1).concat({ role: 'ai', text: '', streaming: true }))
-    else setMsgs(m => [...m, { role: 'ai', text: '', streaming: true }])
+    let aiIndex = -1
     try {
+      const position = 0
+      const history = msgs
+        .filter(m => (m.role === 'user' || m.role === 'ai') && m.text)
+        .map(m => ({ role: m.role === 'ai' ? 'assistant' : 'user', content: m.text }))
+      const locationText = c.playMode === '长期陪伴' ? formatLocationContext(getLocationContext()) : ''
+      const memoryText = (c.memories || []).slice(0, 6).join('\n')
+      const system = `${buildCharacterPrompt(c, position, bond, activeMember, locationText)}\n\n【当前世界时钟】${effectiveNow.toLocaleString('zh-CN')}；${liveState.awake ? '角色清醒，可正常回复' : '角色处于休息状态'}\n${memoryText ? `【用户勾选的记忆摘要】\n${memoryText}` : ''}${emergency ? '\n【高优先级纠偏】保持角色设定，纠正上一轮 OOC，重新回答用户最后一句。' : ''}`
+      const nextMessages = [...history, ...(regenerate ? [] : [{ role: 'user', content: u }])]
+      if (regenerate && nextMessages.at(-1)?.role !== 'user') nextMessages.push({ role: 'user', content: u })
+      if (!regenerate) setMsgs(m => [...m, { role: 'user', text: u }])
+      aiIndex = regenerate ? msgs.length - 1 : msgs.length + 1
+      if (regenerate) setMsgs(m => m.slice(0, -1).concat({ role: 'ai', text: '', streaming: true }))
+      else setMsgs(m => [...m, { role: 'ai', text: '', streaming: true }])
       let full = ''
       await streamByokChat({ config: byokConfig, signal: controller.signal, messages: [{ role: 'system', content: system }, ...nextMessages], onDelta: delta => { full += delta; setMsgs(m => m.map((msg, i) => i === aiIndex ? { ...msg, text: full } : msg)) } })
       if (!full.trim()) throw new Error('模型没有返回可显示的内容')
@@ -1478,8 +1481,8 @@ function ChatConversation({ c, isLive, cancelChatRef, personaRevision }) {
       if (liveStory.enabled) { const res = recordEffectiveTurn(c.id, acts, isLive); setStoryState(res.state) }
     } catch (err) {
       const wasAborted = err?.code === 'ABORTED' || controller.signal.aborted
-      if (wasAborted) { setStopped(true); setMsgs(m => m.map((msg, i) => i === aiIndex ? { ...msg, streaming: false, text: msg.text || '（已停止）' } : msg)) }
-      else { setError(err?.message || '模型请求失败，请重试'); setMsgs(m => m.filter((_, i) => i !== aiIndex)) }
+      if (wasAborted) { setStopped(true); if (aiIndex >= 0) setMsgs(m => m.map((msg, i) => i === aiIndex ? { ...msg, streaming: false, text: msg.text || '（已停止）' } : msg)) }
+      else { setError(err?.message || '模型请求失败，请重试'); if (aiIndex >= 0) setMsgs(m => m.filter((_, i) => i !== aiIndex)) }
     } finally { if (abortRef.current === controller) abortRef.current = null; setGenerating(false) }
   }
 

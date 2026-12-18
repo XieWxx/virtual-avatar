@@ -38,6 +38,7 @@ import { COLLECTIONS_UPDATED_EVENT, getCollections, syncCollectionsFromApi, crea
 import { notify } from '../components/AppFeedbackContext'
 import { useRequireAuth } from '../components/AuthDialog'
 import ReportModal from '../components/ReportModal'
+import TagSuggestionPanel from '../components/TagSuggestionPanel'
 import { getPrivateMemories, syncPrivateMemories, PRIVATE_MEMORIES_EVENT } from '../utils/privateMemories'
 import {
   DEFAULT_RULE_TOGGLES,
@@ -110,6 +111,7 @@ export default function DetailPage() {
     if (!apiMeta) return base
     return {
       ...base,
+      tags: Array.isArray(apiMeta.tags) ? apiMeta.tags : (base.tags || []),
       uses: apiMeta.usesCount ?? apiMeta.uses ?? base.uses,
       likes: apiMeta.likesCount ?? apiMeta.likes ?? base.likes,
       savesCount: apiMeta.savesCount ?? apiMeta.saves ?? base.savesCount ?? 0,
@@ -697,7 +699,7 @@ export default function DetailPage() {
             <h1 id="detail-hero-title">{c.name}</h1>
             <p className="detail-hero-identity">{typeof c.age === 'number' ? `${c.age} 岁 · 成年人` : `${c.age || '群像'} · 全员成年`} · {c.identity}</p>
             <div className="detail-hero-tags">
-              {[c.typeLabel || c.category, c.scale ? `尺度：${c.scale}` : null, c.callShort || c.callYou ? `喊你「${c.callShort || c.callYou}」` : null].filter(Boolean).slice(0, 3).map(tag => <span key={tag}>{tag}</span>)}
+              {[c.typeLabel || c.category, c.scale ? `尺度：${c.scale}` : null, c.callShort || c.callYou ? `喊你「${c.callShort || c.callYou}」` : null, ...(Array.isArray(c.tags) ? c.tags.slice(0, 3) : [])].filter(Boolean).map(tag => <span key={tag}>{tag}</span>)}
             </div>
             <p className="detail-hero-hook">{c.catch || c.desc}</p>
             <div className="detail-hero-grid">
@@ -976,6 +978,7 @@ export default function DetailPage() {
               }}
             >
               <h2 className="sr-only">档案</h2>
+              <TagSuggestionPanel personaId={c.id} existingTags={c.tags || []} onTagsUpdated={() => fetchPersonaDetailFromApi(id).then(refreshView).catch(() => {})} />
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold tracking-widest" style={{ color: '#6a4bd0' }}>

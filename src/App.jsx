@@ -8,6 +8,8 @@ import { AuthProvider } from './components/AuthDialog'
 import DetailPage from './pages/DetailPage'
 import MineBondDetail from './pages/MineBondDetail'
 import MineAchievementDetail from './pages/MineAchievementDetail'
+import MarketPage from './pages/MarketPage'
+import RankingsPage from './pages/RankingsPage'
 import {
   bootstrapFromApi,
   subscribeMcpEvents,
@@ -87,6 +89,8 @@ export default function App() {
     <Routes>
       <Route path="/" element={<Landing />} />
       <Route path="/app" element={<Home />} />
+      <Route path="/app/market" element={<MarketPage />} />
+      <Route path="/app/rankings" element={<RankingsPage />} />
       <Route path="/app/char/:id" element={<DetailPage />} />
       <Route path="/app/chat/:id" element={<Chat />} />
       <Route path="/app/workshop" element={<Workshop />} />

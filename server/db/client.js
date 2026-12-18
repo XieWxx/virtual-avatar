@@ -25,6 +25,22 @@ export function createDb(dbPath) {
 
 export function applySchema(db) {
   const sql = fs.readFileSync(SCHEMA_PATH, 'utf8')
+  const marketColumns = {
+    audit_status: "TEXT NOT NULL DEFAULT 'approved' CHECK (audit_status IN ('pending_review', 'approved', 'rejected', 'takedown'))",
+    audit_reason: "TEXT NOT NULL DEFAULT ''",
+    author_name: "TEXT NOT NULL DEFAULT ''",
+    source_asset_id: 'TEXT DEFAULT NULL',
+    source_author_name: "TEXT NOT NULL DEFAULT ''",
+    clones_count: 'INTEGER NOT NULL DEFAULT 0',
+  }
+  for (const table of ['lorebooks', 'rulebooks', 'stage_templates']) {
+    const columns = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map(column => column.name))
+    if (!columns.size) continue
+    const required = table === 'stage_templates' ? { ...marketColumns, deleted_at: 'TEXT' } : marketColumns
+    for (const [name, definition] of Object.entries(required)) {
+      if (!columns.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${definition}`)
+    }
+  }
   // CREATE INDEX in schema requires the column to exist on legacy databases.
   const columns = db.prepare('PRAGMA table_info(personas)').all()
   if (columns.length && !columns.some(column => column.name === 'visibility')) {

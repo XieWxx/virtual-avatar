@@ -294,6 +294,14 @@ export function seed(db, cfg = defaultConfig) {
       }
     }
 
+    /* ---------- 公开资产市场示例 ---------- */
+    if (!db.get('SELECT id FROM lorebooks WHERE id=?','mkt_lore_seed_1')) {
+      db.run('INSERT INTO lorebooks (id,owner_user_id,title,description,visibility,audit_status,author_name,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)','mkt_lore_seed_1',DEMO_USER_ID,'星港世界书','关于星港的公开设定','public','approved','官方精选',now,now)
+      for (const [i,title,content] of [[0,'星港','海边的城市，夜晚灯火通明。'],[1,'观星台','城北的观星台适合欣赏夜空。']]) db.run('INSERT INTO lorebook_entries (id,lorebook_id,title,keywords_json,content,sort_order,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)',`mkt_lore_entry_${i+1}`,'mkt_lore_seed_1',title,JSON.stringify([title]),content,i,now,now)
+    }
+    if (!db.get('SELECT id FROM rulebooks WHERE id=?','mkt_rule_seed_1')) db.run('INSERT INTO rulebooks (id,owner_user_id,title,description,rules_json,generation_hints_json,visibility,audit_status,author_name,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)','mkt_rule_seed_1',DEMO_USER_ID,'温柔对话规则','友善、自然地交流',JSON.stringify({rules:[{title:'尊重',content:'尊重对方的想法'}]}),JSON.stringify({tone:'温柔'}),'public','approved','官方精选',now,now)
+    if (!db.get('SELECT id FROM stage_templates WHERE id=?','mkt_stage_seed_1')) db.run('INSERT INTO stage_templates (id,owner_user_id,title,worldview,sub_scene,description,content_json,visibility,audit_status,author_name,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)','mkt_stage_seed_1',DEMO_USER_ID,'星港初遇','现代幻想','海边咖啡馆','在海风中相遇',JSON.stringify({opening:'傍晚的咖啡馆'}),'public','approved','官方精选',now,now)
+
     /* ---------- 7. app_configs 默认项 ---------- */
 
     const defaults = [

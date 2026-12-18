@@ -138,10 +138,10 @@ export function toPublicPersona(row, shortCode, reaction = {}) {
 export function hydratePersonaAssets(db, persona, viewerUserId = '') {
   const id = persona.id
   const authorUserId = db.get('SELECT author_user_id FROM personas WHERE id = ?', id)?.author_user_id ?? null
-  persona.attachedLorebooks = db.all("SELECT l.* FROM persona_lorebooks p JOIN lorebooks l ON l.id=p.lorebook_id WHERE p.persona_id=? AND l.deleted_at IS NULL AND (l.owner_user_id=? OR l.visibility!='private') AND (? IS NULL OR ? = '' OR p.owner_user_id=?) ORDER BY p.position", id, viewerUserId, authorUserId, authorUserId, authorUserId).map(l => ({ id:l.id, title:l.title, description:l.description, visibility:l.visibility, entries:db.all('SELECT * FROM lorebook_entries WHERE lorebook_id=? ORDER BY sort_order',l.id).map(e => ({ id:e.id,title:e.title,keywords:JSON.parse(e.keywords_json||'[]'),content:e.content,enabled:Boolean(e.enabled),priority:e.priority,sortOrder:e.sort_order,triggerCondition:JSON.parse(e.trigger_condition_json||'{}') })) }))
+  persona.attachedLorebooks = db.all("SELECT l.* FROM persona_lorebooks p JOIN lorebooks l ON l.id=p.lorebook_id WHERE p.persona_id=? AND l.deleted_at IS NULL AND (l.owner_user_id=? OR (l.visibility='public' AND l.audit_status='approved')) AND (? IS NULL OR ? = '' OR p.owner_user_id=?) ORDER BY p.position", id, viewerUserId, authorUserId, authorUserId, authorUserId).map(l => ({ id:l.id, title:l.title, description:l.description, visibility:l.visibility, entries:db.all('SELECT * FROM lorebook_entries WHERE lorebook_id=? ORDER BY sort_order',l.id).map(e => ({ id:e.id,title:e.title,keywords:JSON.parse(e.keywords_json||'[]'),content:e.content,enabled:Boolean(e.enabled),priority:e.priority,sortOrder:e.sort_order,triggerCondition:JSON.parse(e.trigger_condition_json||'{}') })) }))
   persona.lorebooks = persona.attachedLorebooks
   persona.lorebookIds = persona.lorebooks.map(x => x.id)
-  persona.attachedRulebooks = db.all("SELECT r.* FROM persona_rulebooks p JOIN rulebooks r ON r.id=p.rulebook_id WHERE p.persona_id=? AND r.deleted_at IS NULL AND (r.owner_user_id=? OR r.visibility!='private') AND (? IS NULL OR ? = '' OR p.owner_user_id=?) ORDER BY p.position",id,viewerUserId,authorUserId,authorUserId,authorUserId).map(r => ({ id:r.id,title:r.title,rules:JSON.parse(r.rules_json||'{}'),generationHints:JSON.parse(r.generation_hints_json||'{}') }))
+  persona.attachedRulebooks = db.all("SELECT r.* FROM persona_rulebooks p JOIN rulebooks r ON r.id=p.rulebook_id WHERE p.persona_id=? AND r.deleted_at IS NULL AND (r.owner_user_id=? OR (r.visibility='public' AND r.audit_status='approved')) AND (? IS NULL OR ? = '' OR p.owner_user_id=?) ORDER BY p.position",id,viewerUserId,authorUserId,authorUserId,authorUserId).map(r => ({ id:r.id,title:r.title,rules:JSON.parse(r.rules_json||'{}'),generationHints:JSON.parse(r.generation_hints_json||'{}') }))
   persona.rulebooks = persona.attachedRulebooks
   persona.rulebookIds = persona.rulebooks.map(x => x.id)
   if (persona.lorebookIds.length && !persona.featureBadges.includes('含世界书')) persona.featureBadges.push('含世界书')
@@ -151,8 +151,8 @@ export function hydratePersonaAssets(db, persona, viewerUserId = '') {
 
 function publicCardWithAssets(db, row, code, reaction, viewerUserId) {
   const card = toPublicCard(row, code, reaction)
-  if (db.get("SELECT 1 FROM persona_lorebooks p JOIN lorebooks l ON l.id=p.lorebook_id WHERE p.persona_id=? AND l.deleted_at IS NULL AND (l.owner_user_id=? OR l.visibility!='private') AND (? IS NULL OR ? = '' OR p.owner_user_id=?) LIMIT 1",row.id,viewerUserId||'',row.author_user_id,row.author_user_id,row.author_user_id) && !card.featureBadges.includes('含世界书')) card.featureBadges.push('含世界书')
-  if (db.get("SELECT 1 FROM persona_rulebooks p JOIN rulebooks r ON r.id=p.rulebook_id WHERE p.persona_id=? AND r.deleted_at IS NULL AND (r.owner_user_id=? OR r.visibility!='private') AND (? IS NULL OR ? = '' OR p.owner_user_id=?) LIMIT 1",row.id,viewerUserId||'',row.author_user_id,row.author_user_id,row.author_user_id) && !card.featureBadges.includes('含规则表')) card.featureBadges.push('含规则表')
+  if (db.get("SELECT 1 FROM persona_lorebooks p JOIN lorebooks l ON l.id=p.lorebook_id WHERE p.persona_id=? AND l.deleted_at IS NULL AND (l.owner_user_id=? OR (l.visibility='public' AND l.audit_status='approved')) AND (? IS NULL OR ? = '' OR p.owner_user_id=?) LIMIT 1",row.id,viewerUserId||'',row.author_user_id,row.author_user_id,row.author_user_id) && !card.featureBadges.includes('含世界书')) card.featureBadges.push('含世界书')
+  if (db.get("SELECT 1 FROM persona_rulebooks p JOIN rulebooks r ON r.id=p.rulebook_id WHERE p.persona_id=? AND r.deleted_at IS NULL AND (r.owner_user_id=? OR (r.visibility='public' AND r.audit_status='approved')) AND (? IS NULL OR ? = '' OR p.owner_user_id=?) LIMIT 1",row.id,viewerUserId||'',row.author_user_id,row.author_user_id,row.author_user_id) && !card.featureBadges.includes('含规则表')) card.featureBadges.push('含规则表')
   return card
 }
 
@@ -412,15 +412,19 @@ export function registerPersonaRoutes(router) {
     delete profile.rulebookIds
 
     const now = new Date().toISOString()
-    // 修改后按配置重新进入待审（原本已上架且不强制人工审核时保持上架）
-    const nextStatus = row.audit_status === 'approved' && !pub.requireManualReview
-      ? 'approved'
-      : (pub.requireManualReview ? 'pending_review' : row.audit_status)
+    // 修改后按配置重新进入待审（已下架保持 takedown；驳回修改可重提；原本已上架且不强制人工审核时保持上架）
+    const nextStatus = row.audit_status === 'takedown'
+      ? 'takedown'
+      : (row.audit_status === 'approved' && !pub.requireManualReview)
+        ? 'approved'
+        : (pub.requireManualReview ? 'pending_review' : 'approved')
+    const nextReason = row.audit_status === 'takedown' ? row.audit_reason : ''
+    const assetOwnerId = row.author_user_id || user.userId
 
     ctx.db.tx(() => {
       ctx.db.run(
         `UPDATE personas SET name = ?, age = ?, play_mode = ?, category = ?, type_label = ?, identity = ?,
-           catchphrase = ?, cover_image = ?, is_custom_cover = ?, grad = ?, audit_status = ?,
+           catchphrase = ?, cover_image = ?, is_custom_cover = ?, grad = ?, audit_status = ?, audit_reason = ?,
            machine_audit_json = ?, profile_json = ?, visibility = ?, updated_at = ?
          WHERE id = ?`,
         name,
@@ -434,24 +438,27 @@ export function registerPersonaRoutes(router) {
         typeof payload.isCustomCover === 'boolean' ? (payload.isCustomCover ? 1 : 0) : row.is_custom_cover,
         String(payload.grad ?? row.grad),
         nextStatus,
+        nextReason,
         JSON.stringify(audit),
         JSON.stringify(profile),
         visibility,
         now,
         row.id,
       )
-      if (payload.lorebookIds !== undefined) replacePersonaAssets(ctx.db, 'persona_lorebooks', 'lorebook_id', 'lorebooks', row.id, user, payload.lorebookIds)
-      if (payload.rulebookIds !== undefined) replacePersonaAssets(ctx.db, 'persona_rulebooks', 'rulebook_id', 'rulebooks', row.id, user, payload.rulebookIds)
-      createPersonaSnapshot(ctx.db, { personaId: row.id, ownerUserId: row.author_user_id || user.userId, source: 'publish', createdBy: user.userId })
-      ctx.db.run(
-        `INSERT INTO admin_audit_logs (id, admin_user_id, action, target_type, target_id, detail_json, created_at)
-         VALUES (?, ?, 'update_persona', 'persona', ?, ?, ?)`,
-        randomId('al_'),
-        user.userId,
-        row.id,
-        JSON.stringify({ from: row.audit_status, to: nextStatus }),
-        now,
-      )
+      if (payload.lorebookIds !== undefined) replacePersonaAssets(ctx.db, 'persona_lorebooks', 'lorebook_id', 'lorebooks', row.id, user, payload.lorebookIds, assetOwnerId)
+      if (payload.rulebookIds !== undefined) replacePersonaAssets(ctx.db, 'persona_rulebooks', 'rulebook_id', 'rulebooks', row.id, user, payload.rulebookIds, assetOwnerId)
+      createPersonaSnapshot(ctx.db, { personaId: row.id, ownerUserId: assetOwnerId, source: 'publish', createdBy: user.userId })
+      if (user.role === 'admin') {
+        ctx.db.run(
+          `INSERT INTO admin_audit_logs (id, admin_user_id, action, target_type, target_id, detail_json, created_at)
+           VALUES (?, ?, 'update_persona', 'persona', ?, ?, ?)`,
+          randomId('al_'),
+          user.userId,
+          row.id,
+          JSON.stringify({ from: row.audit_status, to: nextStatus }),
+          now,
+        )
+      }
     })
 
     const updated = ctx.db.get('SELECT * FROM personas WHERE id = ?', row.id)
@@ -491,9 +498,12 @@ export function registerPersonaRoutes(router) {
       ctx.db.run('DELETE FROM reports WHERE persona_id = ?', row.id)
       ctx.db.run('DELETE FROM user_collection_items WHERE persona_id = ?', row.id)
       ctx.db.run('DELETE FROM persona_lorebooks WHERE persona_id = ?', row.id)
-    ctx.db.run('DELETE FROM persona_rulebooks WHERE persona_id = ?', row.id)
-    ctx.db.run('DELETE FROM asset_snapshots WHERE persona_id = ?', row.id)
-    ctx.db.run('DELETE FROM personas WHERE id = ?', row.id)
+      ctx.db.run('DELETE FROM persona_rulebooks WHERE persona_id = ?', row.id)
+      ctx.db.run('DELETE FROM asset_snapshots WHERE persona_id = ?', row.id)
+      ctx.db.run('DELETE FROM persona_tag_suggestion_votes WHERE suggestion_id IN (SELECT id FROM persona_tag_suggestions WHERE persona_id = ?)', row.id)
+      ctx.db.run('DELETE FROM persona_tag_suggestions WHERE persona_id = ?', row.id)
+      ctx.db.run('DELETE FROM persona_use_events WHERE persona_id = ?', row.id)
+      ctx.db.run('DELETE FROM personas WHERE id = ?', row.id)
     })
 
     return {}
@@ -554,7 +564,10 @@ export function registerPersonaRoutes(router) {
     const now = new Date().toISOString()
 
     if (action === 'use') {
-      ctx.db.run('UPDATE personas SET uses_count = uses_count + 1, updated_at = ? WHERE id = ?', now, row.id)
+      ctx.db.tx(() => {
+        ctx.db.run('UPDATE personas SET uses_count = uses_count + 1, updated_at = ? WHERE id = ?', now, row.id)
+        ctx.db.run('INSERT INTO persona_use_events (id, persona_id, user_id, created_at) VALUES (?, ?, ?, ?)', randomId('use_'), row.id, user?.userId || null, now)
+      })
     } else if (action === 'like' || action === 'save') {
       ctx.db.tx(() => {
         if (active) {
@@ -580,6 +593,13 @@ export function registerPersonaRoutes(router) {
           if (removed.changes > 0) {
             const column = action === 'like' ? 'likes_count' : 'saves_count'
             ctx.db.run(`UPDATE personas SET ${column} = MAX(0, ${column} - 1), updated_at = ? WHERE id = ?`, now, row.id)
+          }
+          if (action === 'save') {
+            ctx.db.run(
+              'DELETE FROM user_collection_items WHERE persona_id = ? AND collection_id IN (SELECT id FROM user_collections WHERE user_id = ?)',
+              row.id,
+              user.userId,
+            )
           }
         }
       })

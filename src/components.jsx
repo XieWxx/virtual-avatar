@@ -14,6 +14,7 @@ export function Ambient() {
 
 const appNav = [
   { to: '/app', label: '发现', icon: 'compass', end: true },
+  { to: '/app/market', label: '市场', icon: 'shop' },
   { to: '/app/workshop', label: '创作', icon: 'edit' },
   { to: '/app/mine', label: '我的', icon: 'me' },
 ]
@@ -95,7 +96,7 @@ export function AppShell({ children }) {
         className="md:hidden fixed bottom-0 inset-x-0 z-40 backdrop-blur-xl border-t"
         style={{ background: 'rgba(255, 255, 255, 0.9)', borderColor: 'rgba(8, 9, 9, 0.08)' }}
       >
-        <div className="grid grid-cols-3">
+        <div className="grid grid-cols-4">
           {appNav.map(n => {
             const active = n.end ? loc.pathname === n.to : loc.pathname.startsWith(n.to)
             return (
