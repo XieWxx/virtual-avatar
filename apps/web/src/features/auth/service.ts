@@ -1,0 +1,2 @@
+import type { User } from '@guanwo/domain';import {clearLocalUser,request,setToken} from '../api/client';
+export const auth={me:()=>request<User>('/api/v1/auth/me'),async login(email:string,password:string){const r=await request<{token:string;user:User}>('/api/v1/auth/login','POST',{email,password});clearLocalUser();setToken(r.token);return r.user},register:(email:string,password:string)=>request<User>('/api/v1/auth/register','POST',{email,password}),async logout(){try{await request('/api/v1/auth/logout','POST')}finally{clearLocalUser()}}};

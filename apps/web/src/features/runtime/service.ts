@@ -1,0 +1,3 @@
+import type {CharacterInstance,StateChangeLog} from '@guanwo/domain';import {request} from '../api/client';
+export type RuntimeInstance=CharacterInstance&{explanation:unknown};
+export const runtime={state:(id:string)=>request<RuntimeInstance>(`/api/v1/characters/${id}/state`),logs:(id:string)=>request<StateChangeLog[]>(`/api/v1/characters/${id}/logs`),boundaries:(id:string,boundaries:string[])=>request<RuntimeInstance>(`/api/v1/characters/${id}/boundaries`,'PUT',{boundaries}),event:(characterId:string,event:string,idempotencyKey:string)=>request<any>('/api/v1/events','POST',{characterId,event,source:'web',idempotencyKey,eventVersion:1})};
