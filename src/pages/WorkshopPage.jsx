@@ -43,6 +43,9 @@ import {
   BOND_REACTION_PRESETS,
 } from '../utils/userBonds'
 import { validateBondReactionConsistency } from '../utils/bondRules'
+import { STAGE_TEMPLATES } from '../data/stageTemplates'
+import { ASSETS_UPDATED_EVENT, getStageTemplates, createStageTemplate, getLorebooks, getRulebooks, validateRulebookViaApi } from '../utils/assets'
+import { DEFAULT_GENERATION_HINTS, detectRuleConflicts } from '../utils/ruleConflict'
 
 import {
   API_BOOTSTRAP_EVENT, getSessionKey, getSessionTag, PENDING_LOGOUT_KEY,
@@ -211,6 +214,18 @@ export default function WorkshopPage() {
 
   const [showDeep, setShowDeep] = React.useState(false)
   const [showAdvanced, setShowAdvanced] = React.useState(false)
+  const [assets, setAssets] = React.useState(() => ({ stages: getStageTemplates(), lorebooks: getLorebooks(), rulebooks: getRulebooks() }))
+  const [stageTemplateId, setStageTemplateId] = React.useState('')
+  const [lorebookIds, setLorebookIds] = React.useState([])
+  const [rulebookIds, setRulebookIds] = React.useState([])
+  const [generationHints, setGenerationHints] = React.useState({ ...DEFAULT_GENERATION_HINTS })
+  const [knownClues, setKnownClues] = React.useState(null)
+  const [assetFeedback, setAssetFeedback] = React.useState('')
+  React.useEffect(() => {
+    const refresh = () => setAssets({ stages: getStageTemplates(), lorebooks: getLorebooks(), rulebooks: getRulebooks() })
+    window.addEventListener(ASSETS_UPDATED_EVENT, refresh)
+    return () => window.removeEventListener(ASSETS_UPDATED_EVENT, refresh)
+  }, [])
   const [copied, setCopied] = React.useState(false)
   const [saved, setSaved] = React.useState(false)
   const [publishing, setPublishing] = React.useState(false)
@@ -268,6 +283,12 @@ export default function WorkshopPage() {
     setEditingSectionId(null)
     setExampleDialogues([])
     setStoryStarters([])
+    setStageTemplateId('')
+    setLorebookIds([])
+    setRulebookIds([])
+    setGenerationHints({ ...DEFAULT_GENERATION_HINTS })
+    setKnownClues(null)
+    setAssetFeedback('')
     setAiTextError('')
     setAiTextSuccess('')
     setAiImageError('')
@@ -613,6 +634,43 @@ export default function WorkshopPage() {
     sectionOverrides,
     bondReactions,
   })
+  const selectedLorebooks = assets.lorebooks.filter(item => lorebookIds.includes(item.id))
+  const selectedRulebooks = assets.rulebooks.filter(item => rulebookIds.includes(item.id))
+  const ruleConflicts = detectRuleConflicts({ scale: type === '纯爱' ? '纯爱清水' : scale, extra, clingy, bondMetrics, bondReactions, rulebooks: selectedRulebooks })
+  const currentKnownClues = knownClues ?? preview.scriptBriefing?.knownClues ?? []
+  const selectStage = id => {
+    const template = [...STAGE_TEMPLATES, ...assets.stages].find(item => item.id === id)
+    setStageTemplateId(id)
+    if (!id || !template) { setKnownClues(null); return }
+    const propsList = template.content?.props ?? template.props ?? []
+    const languageRuleVal = template.content?.languageRule ?? template.languageRule ?? ''
+    const cluesVal = template.content?.knownClues ?? template.knownClues ?? []
+    const matched = WORLDVIEW_DETAILS.find(item => item.label === template.worldview || item.id === template.worldview)
+    setWorldview(matched?.id || '__custom__')
+    setCustomWorldviewName(matched ? '' : template.worldview || '')
+    setSubScene('__custom__')
+    setCustomSubScene(template.subScene || '')
+    setCustomProps(Array.isArray(propsList) ? propsList.join('、') : String(propsList))
+    setCustomLanguageRule(languageRuleVal)
+    setKnownClues(Array.isArray(cluesVal) ? cluesVal.map(item => ({ ...item })) : [])
+    setSaved(false)
+  }
+  const saveStageTemplate = async () => {
+    try {
+      await createStageTemplate({ title: `${name.trim() || '我的'}舞台`, worldview: worldview === '__custom__' ? customWorldviewName : worldview, subScene: subScene === '__custom__' ? customSubScene : subScene, description: '', visibility: 'private', content: { props: customProps.split(/[、,，]/).map(item => item.trim()).filter(Boolean), languageRule: customLanguageRule, knownClues: currentKnownClues } })
+      setAssets({ stages: getStageTemplates(), lorebooks: getLorebooks(), rulebooks: getRulebooks() })
+      setAssetFeedback('舞台模板已保存。')
+    } catch (error) { setAssetFeedback(error?.message || '保存舞台模板失败。') }
+  }
+  const revalidateRules = async () => {
+    try {
+      const result = await validateRulebookViaApi({ rulebooks: selectedRulebooks, scale: type === '纯爱' ? '纯爱清水' : scale, extra, clingy, bondMetrics, bondReactions })
+      const errors = Array.isArray(result?.errors) ? result.errors : []
+      const warnings = Array.isArray(result?.warnings) ? result.warnings : []
+      const describe = item => typeof item === 'string' ? item : item?.message || String(item)
+      setAssetFeedback([errors.length ? `服务端规则复检未通过：${errors.map(describe).join('；')}` : result?.ok ? '服务端规则复检通过（无冲突）。' : '服务端规则复检未通过。', warnings.length ? `提示：${warnings.map(describe).join('；')}` : ''].filter(Boolean).join(' '))
+    } catch (error) { setAssetFeedback(error?.message || '服务端复检暂不可用。') }
+  }
 
   const requiredFields = [
     ['角色名称', name], ['对你的称呼', callYou], ['关系定位', relation], ['代表台词', quote], ['边界 / 雷点', extra],
@@ -846,12 +904,17 @@ export default function WorkshopPage() {
         scenarioGoal,
         bondMetrics,
         bondReactions,
+        stageTemplateId,
+        lorebookIds, lorebooks: selectedLorebooks, attachedLorebooks: selectedLorebooks,
+        rulebookIds, rulebooks: selectedRulebooks, attachedRulebooks: selectedRulebooks,
+        generationHints,
+        scriptBriefing: { ...preview.scriptBriefing, knownClues: currentKnownClues },
         exampleDialogues: exampleDialogues
           .map(d => ({ user: String(d?.user || '').trim(), ai: String(d?.ai || '').trim() }))
           .filter(d => d.user && d.ai),
         storyStarters: storyStarters.map(s => String(s || '').trim()).filter(Boolean),
       },
-      preview,
+      { ...preview, scriptBriefing: { ...preview.scriptBriefing, knownClues: currentKnownClues } },
       publishedId
     )
 
@@ -888,6 +951,7 @@ export default function WorkshopPage() {
    */
   const publishCard = async () => {
     if (!canWriteEditor()) return
+    if (ruleConflicts.errors.length) { setPublishError(`规则冲突：${ruleConflicts.errors.join('；')}`); return }
     const startKey = getSessionKey()
     const stillCurrent = () => canWriteEditor() && startKey === getSessionKey()
     if (!generated || missingRequired.length) {
@@ -1442,9 +1506,19 @@ export default function WorkshopPage() {
 
           <details open={showAdvanced} onToggle={event => setShowAdvanced(event.currentTarget.open)} className="group min-w-0">
             <summary className="list-none cursor-pointer rounded-[20px] sm:rounded-[24px] border border-plum/20 bg-lavender/45 p-5 sm:p-6 lg:p-7 min-h-[56px] flex items-center justify-between gap-4 [&::-webkit-details-marker]:hidden">
-              <span className="min-w-0"><span className="block text-base font-bold text-obsidian">高级设置 · 已使用默认配置</span><span className="block mt-1 text-xs leading-relaxed text-obsidian/60 break-words">玩法：{playMode} · 原型：{customArchetypeLabel.trim() || type} · 世界观：{worldview === '__custom__' ? (customWorldviewName || '自定义') : worldview} · 关系阶段：{relationshipStage === '__custom__' ? (customStageName || '自定义') : relationshipStage}</span></span>
+              <span className="min-w-0"><span className="block text-base font-bold text-obsidian">高级设置 · {stageTemplateId || lorebookIds.length > 0 || rulebookIds.length > 0 || knownClues !== null || showDeep || showCustomScale || customFlavor.trim() || customArchetypeLabel.trim() || customWorldviewName.trim() || customStageName.trim() || bondCustomized ? '已自定义配置' : '默认配置（可展开微调）'}</span><span className="block mt-1 text-xs leading-relaxed text-obsidian/60 break-words">玩法：{playMode} · 原型：{customArchetypeLabel.trim() || type} · 世界观：{worldview === '__custom__' ? (customWorldviewName || '自定义') : worldview} · 关系阶段：{relationshipStage === '__custom__' ? (customStageName || '自定义') : relationshipStage}</span></span>
               <span className="shrink-0 rounded-full bg-white px-3 py-1.5 text-xs font-bold text-plum group-open:bg-plum group-open:text-white">{showAdvanced ? '收起' : '展开'}</span>
             </summary>
+          <section className="rounded-2xl bg-white border border-plum/20 p-5 space-y-4 min-w-0">
+            <h2 className="text-base font-bold">资产配置</h2>
+            <label className="block text-xs font-bold">舞台模板<select value={stageTemplateId} onChange={event => selectStage(event.target.value)} className="mt-2 w-full min-w-0 min-h-[44px] rounded-xl border px-3"><option value="">不使用模板</option><optgroup label="系统预设">{STAGE_TEMPLATES.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}</optgroup><optgroup label="我的模板">{assets.stages.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}</optgroup></select></label>
+            <button type="button" onClick={saveStageTemplate} className="btn-ghost min-h-[44px] px-4">将当前舞台存为我的模板</button>
+            {[['世界书', assets.lorebooks, lorebookIds, setLorebookIds], ['规则书', assets.rulebooks, rulebookIds, setRulebookIds]].map(([label, items, ids, setter]) => <fieldset key={label} className="min-w-0"><legend className="text-xs font-bold">挂载{label}</legend>{items.length ? <div className="grid sm:grid-cols-2 gap-2 mt-2">{items.map(item => <label key={item.id} className="flex items-center gap-2 min-w-0 min-h-[44px] rounded-xl border px-3 text-xs"><input type="checkbox" checked={ids.includes(item.id)} onChange={() => setter(old => old.includes(item.id) ? old.filter(id => id !== item.id) : [...old, item.id])} /><span className="min-w-0 break-words">{item.title || item.name}</span></label>)}</div> : <p className="mt-2 text-xs">暂无{label}，<Link className="text-plum underline" to="/app/mine?section=assets">前往创建</Link></p>}</fieldset>)}
+            <div aria-live="polite" className="space-y-1">{ruleConflicts.errors.map(message => <p key={message} className="text-xs text-rose-700 break-words">{message}</p>)}{ruleConflicts.warnings.map(message => <p key={message} className="text-xs text-amber-700 break-words">{message}</p>)}{assetFeedback && <p className="text-xs text-plum break-words">{assetFeedback}</p>}</div>
+            <button type="button" onClick={revalidateRules} className="btn-ghost min-h-[44px] px-4">服务端复检规则</button>
+            <details><summary className="cursor-pointer min-h-[44px] py-3 text-xs font-bold">生成参数建议</summary><div className="grid sm:grid-cols-2 gap-3">{[['temperature', 'Temperature'], ['topP', 'Top P'], ['replyLength', '回复长度'], ['burstMode', '连发模式'], ['notes', '备注']].map(([key, label]) => <label key={key} className="text-xs">{label}<input type={key === 'temperature' || key === 'topP' ? 'number' : 'text'} {...(key === 'temperature' || key === 'topP' ? { min: '0', max: key === 'temperature' ? '2' : '1', step: '0.05' } : {})} value={generationHints[key]} onChange={event => setGenerationHints(old => { const numeric = Number(event.target.value); return { ...old, [key]: key === 'temperature' || key === 'topP' ? (Number.isFinite(numeric) ? numeric : old[key]) : event.target.value } })} className="mt-1 w-full min-w-0 min-h-[44px] rounded-xl border px-3" /></label>)}</div></details>
+            <details><summary className="cursor-pointer min-h-[44px] py-3 text-xs font-bold">开本线索触发条件（{currentKnownClues.length}）</summary>{currentKnownClues.map((clue, index) => <label key={`${clue.title}-${index}`} className="block mt-2 text-xs min-w-0">{clue.title}<input value={clue.triggerCondition || ''} onChange={event => setKnownClues(currentKnownClues.map((item, itemIndex) => itemIndex === index ? { ...item, triggerCondition: event.target.value } : item))} className="mt-1 w-full min-w-0 min-h-[44px] rounded-xl border px-3" placeholder="触发条件" /></label>)}</details>
+          </section>
           {/* ① 模式流派、原型与语气、关系阶段、世界观舞台 */}
           <section className="bg-white rounded-[20px] sm:rounded-[24px] p-5 sm:p-6 lg:p-7 border border-black/[0.06] space-y-6 min-w-0">
             <div className="flex items-center justify-between gap-2">
@@ -2834,11 +2908,11 @@ export default function WorkshopPage() {
                 )}
               </div>
 
-              <label className="block min-w-0 text-[11px] font-bold text-obsidian/65">发布署名<input value={authorName} onChange={e => { setAuthorName(e.target.value); setPublishedId(null) }} className="mt-1 w-full rounded-xl bg-white border border-black/[0.08] px-3 py-2 text-xs font-normal" placeholder="如：阿满 / 你的共创昵称" /></label>
+              <label className="block min-w-0 text-[11px] font-bold text-obsidian/65">发布署名<input value={authorName} onChange={e => { setAuthorName(e.target.value); setPublishedId(null) }} className="mt-1 min-h-[44px] w-full rounded-xl bg-white border border-black/[0.08] px-3 py-2 text-xs font-normal" placeholder="如：阿满 / 你的共创昵称" /></label>
               {uploadError && (
                 <div className="space-y-2">
                   <div className="text-[11px] font-semibold text-rose-600">{uploadError}</div>
-                  <button type="button" onClick={() => { setUploadError(''); document.querySelector('input[aria-label="上传角色图片"]')?.click() }} className="btn-ghost min-h-[40px] px-3 py-2 text-xs">
+                  <button type="button" onClick={() => { setUploadError(''); document.querySelector('input[aria-label="上传角色图片"]')?.click() }} className="btn-ghost min-h-[44px] px-3 py-2 text-xs">
                     重新上传 / 重试抠图
                   </button>
                 </div>
@@ -2846,9 +2920,10 @@ export default function WorkshopPage() {
             </section>
 
             <section className="rounded-2xl bg-white border border-black/[0.06] p-4 space-y-3">
-              <div><label className="text-xs font-bold" htmlFor="workshop-tag-search">角色标签 · {tags.length}/10</label>{tags.length >= 10 && <p className="text-[11px] text-rose-700" role="status">已达 10 个标签上限，取消已选标签后可更换</p>}<input id="workshop-tag-search" value={tagSearch} onChange={e => setTagSearch(e.target.value)} placeholder="搜索标签" className="mt-1 w-full rounded-xl border px-3 py-2 text-xs" />{Object.entries(TAG_GROUPS).map(([group, options]) => <div key={group} className="mt-2"><div className="text-[10px] text-obsidian/50">{group}</div><div className="flex flex-wrap gap-1 mt-1">{options.filter(tag => tag.includes(tagSearch.trim())).map(tag => <button key={tag} type="button" aria-pressed={tags.includes(tag)} disabled={tags.length >= 10 && !tags.includes(tag)} onClick={() => setTags(old => old.includes(tag) ? old.filter(x => x !== tag) : old.length < 10 ? [...old, tag] : old)} className={`chip text-[10px] disabled:opacity-40 disabled:cursor-not-allowed ${tags.includes(tag) ? 'active' : ''}`}>{tag}</button>)}</div></div>)}</div>
+              <div><label className="text-xs font-bold" htmlFor="workshop-tag-search">角色标签 · {tags.length}/10</label>{tags.length >= 10 && <p className="text-[11px] text-rose-700" role="status">已达 10 个标签上限，取消已选标签后可更换</p>}<input id="workshop-tag-search" value={tagSearch} onChange={e => setTagSearch(e.target.value)} placeholder="搜索标签" className="mt-1 min-h-[44px] w-full rounded-xl border px-3 py-2 text-xs" />{Object.entries(TAG_GROUPS).map(([group, options]) => <div key={group} className="mt-2"><div className="text-[10px] text-obsidian/50">{group}</div><div className="flex flex-wrap gap-1 mt-1">{options.filter(tag => tag.includes(tagSearch.trim())).map(tag => <button key={tag} type="button" aria-pressed={tags.includes(tag)} disabled={tags.length >= 10 && !tags.includes(tag)} onClick={() => setTags(old => old.includes(tag) ? old.filter(x => x !== tag) : old.length < 10 ? [...old, tag] : old)} className={`chip text-[10px] disabled:opacity-40 disabled:cursor-not-allowed ${tags.includes(tag) ? 'active' : ''}`}>{tag}</button>)}</div></div>)}</div>
               <fieldset><legend className="text-xs font-bold">可见度</legend>{[['public', '公开到广场'], ['unlisted', '仅链接/短码可见'], ['private', '仅自己可见']].map(([value, label]) => <label key={value} className="flex items-center gap-2 text-xs mt-2"><input type="radio" name="workshop-visibility" checked={visibility === value} onChange={() => setVisibility(value)} />{label}</label>)}</fieldset>
               <HumanVerification onToken={setPublishTurnstileToken} resetKey={publishChallengeKey} />
+              <div aria-live="polite">{ruleConflicts.errors.map(message => <p key={message} className="text-xs text-rose-700 break-words">规则冲突：{message}</p>)}{ruleConflicts.warnings.map(message => <p key={message} className="text-xs text-amber-700 break-words">规则提醒：{message}</p>)}</div>
               <p className="text-xs text-obsidian/55">本地保存与发布状态分开显示；发布需登录并完成验证。</p>
               <button type="button" onClick={publishCard} disabled={publishing} className="btn-primary w-full min-h-[48px] px-4 py-3 text-sm disabled:opacity-60">{publishing ? '提交中…' : publishedId ? '已发布到广场 · 点击更新' : '发布至广场'}</button>
               <button type="button" onClick={saveCard} className="btn-ghost w-full min-h-[44px] px-4 py-3 text-sm">{saved ? '已保存到本地' : '保存角色卡'}</button>

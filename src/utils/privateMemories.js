@@ -33,6 +33,23 @@ function normalizeContent(content) {
   return String(content ?? '').trim().slice(0, PRIVATE_MEMORY_MAX_LENGTH)
 }
 
+function normalizeMeta(meta = {}) {
+  const result = {}
+  if (['core', 'situational'].includes(meta.layer)) result.layer = meta.layer
+  if (['general', 'call', 'diet', 'promise', 'date', 'taboo'].includes(meta.category)) result.category = meta.category
+  if (meta.fields && typeof meta.fields === 'object' && !Array.isArray(meta.fields)) {
+    try { if (JSON.stringify(meta.fields).length <= 1000) result.fields = meta.fields } catch { /* ignore unserializable metadata */ }
+  }
+  if (Array.isArray(meta.keywords)) result.keywords = meta.keywords.map(value => String(value).trim().slice(0, 24)).filter(Boolean).slice(0, 10)
+  if (meta.expiresAt === '') result.expiresAt = ''
+  else if (typeof meta.expiresAt === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(meta.expiresAt)) {
+    const [year, month, day] = meta.expiresAt.split('-').map(Number)
+    const date = new Date(Date.UTC(year, month - 1, day))
+    if (date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day) result.expiresAt = meta.expiresAt
+  }
+  return result
+}
+
 function makeMemoryId(prefix = 'mem') {
   const rand = Math.random().toString(36).slice(2, 7)
   return `${prefix}-${Date.now().toString(36)}-${rand}`
@@ -126,7 +143,7 @@ export function getPrivateMemories(character, snap = captureSessionSnapshot()) {
 }
 
 /** 新增一条私人记忆，返回该角色最新的记忆列表（新→旧）。 */
-export function addPrivateMemory(character, content, memberName = '') {
+export function addPrivateMemory(character, content, memberName = '', meta = {}) {
   const snap = captureSessionSnapshot()
   if (!character?.id) return []
   const text = normalizeContent(content)
@@ -137,6 +154,7 @@ export function addPrivateMemory(character, content, memberName = '') {
   const item = {
     id: makeMemoryId('mem'),
     content: text,
+    ...normalizeMeta(meta),
     source: 'user',
     createdAt: now,
     updatedAt: now,
@@ -146,12 +164,12 @@ export function addPrivateMemory(character, content, memberName = '') {
   const next = [item, ...list].slice(0, MAX_ITEMS_PER_CHARACTER)
   store[character.id] = next
   writeStoreAndNotify(store, snap)
-  syncAddMemoryToApi(character.id, text, member, snap)
+  syncAddMemoryToApi(character.id, text, member, normalizeMeta(meta), snap)
   return isSessionSnapshotActive(snap) ? sortMemoriesDesc(next) : []
 }
 
 /** 行内编辑一条私人记忆，返回最新列表。 */
-export function updatePrivateMemory(character, memoryId, content) {
+export function updatePrivateMemory(character, memoryId, content, meta = {}) {
   const snap = captureSessionSnapshot()
   if (!character?.id || !memoryId) return getPrivateMemories(character, snap)
   const text = normalizeContent(content)
@@ -163,12 +181,12 @@ export function updatePrivateMemory(character, memoryId, content) {
   const next = list.map(item => {
     if (item.id !== memoryId) return item
     changed = true
-    return { ...item, content: text, updatedAt: now }
+    return { ...item, content: text, ...normalizeMeta(meta), updatedAt: now }
   })
   if (!changed) return isSessionSnapshotActive(snap) ? sortMemoriesDesc(list) : []
   store[character.id] = next
   writeStoreAndNotify(store, snap)
-  syncUpdateMemoryToApi(character.id, memoryId, text, snap)
+  syncUpdateMemoryToApi(character.id, memoryId, text, normalizeMeta(meta), snap)
   return isSessionSnapshotActive(snap) ? sortMemoriesDesc(next) : []
 }
 
@@ -187,12 +205,12 @@ export function deletePrivateMemory(character, memoryId) {
 
 /* ---------------- 服务端同步（在线时以服务端为真源） ---------------- */
 
-function syncAddMemoryToApi(personaId, content, memberName, snap) {
+function syncAddMemoryToApi(personaId, content, memberName, meta, snap) {
   if (!isBackendOnline() || snap.pendingLogout || !isSessionSnapshotActive(snap)) return
   apiRequest(`/api/memories/${encodeURIComponent(personaId)}`, {
     sessionSnapshot: snap,
     method: 'POST',
-    body: { content, memberName: memberName || '' },
+    body: { content, memberName: memberName || '', ...meta },
   })
     .then(res => {
       if (res?.items && isSessionSnapshotActive(snap)) applyServerMemories(personaId, res.items, snap)
@@ -202,12 +220,12 @@ function syncAddMemoryToApi(personaId, content, memberName, snap) {
     })
 }
 
-function syncUpdateMemoryToApi(personaId, memoryId, content, snap) {
+function syncUpdateMemoryToApi(personaId, memoryId, content, meta, snap) {
   if (!isBackendOnline() || snap.pendingLogout || !isSessionSnapshotActive(snap)) return
   apiRequest(`/api/memories/${encodeURIComponent(personaId)}/${encodeURIComponent(memoryId)}`, {
     sessionSnapshot: snap,
     method: 'PATCH',
-    body: { content },
+    body: { content, ...meta },
   })
     .then(res => {
       if (res?.items && isSessionSnapshotActive(snap)) applyServerMemories(personaId, res.items, snap)
@@ -268,4 +286,27 @@ export function getPrivateMemoryCharacters(allCharacters = []) {
 
   if (!isSessionSnapshotActive(snap)) return []
   return entries.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))
+}
+
+export function getExpiringMemories(allCharacters = [], withinDays = 7) {
+  const snap = captureSessionSnapshot()
+  const store = readStore(snap)
+  const names = new Map(allCharacters.map(character => [character.id, character.name]))
+  const today = new Date(); today.setHours(0, 0, 0, 0)
+  return Object.entries(store).flatMap(([personaId, items]) => (Array.isArray(items) ? items : []).flatMap(item => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(item.expiresAt || '')) return []
+    const date = new Date(`${item.expiresAt}T00:00:00`)
+    if (Number.isNaN(date.getTime())) return []
+    const daysLeft = Math.round((date - today) / 86400000)
+    return daysLeft <= withinDays ? [{ ...item, personaId, personaName: names.get(personaId) || '', daysLeft, isExpired: daysLeft < 0 }] : []
+  })).sort((a, b) => a.daysLeft - b.daysLeft)
+}
+
+export async function syncExpiringMemoriesFromApi(withinDays = 7, allCharacters = []) {
+  const snap = captureSessionSnapshot()
+  if (!isBackendOnline() || snap.pendingLogout) return getExpiringMemories(allCharacters, withinDays)
+  try {
+    const data = await apiRequest(`/api/memories/expiring?withinDays=${encodeURIComponent(withinDays)}`, { sessionSnapshot: snap })
+    return isSessionSnapshotActive(snap) ? (data.items || data.memories || []) : []
+  } catch { return getExpiringMemories(allCharacters, withinDays) }
 }

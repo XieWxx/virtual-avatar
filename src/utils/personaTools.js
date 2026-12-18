@@ -1,4 +1,5 @@
 // 角色详情与创作工坊通用工具：Token 估算、防崩规则实时开关、OOC 指令、开端建议与 SillyTavern V2 导出
+import { formatRulebooksPromptBlock } from './ruleConflict.js'
 
 export const DEFAULT_RULE_TOGGLES = {
   antiPuppet: true,
@@ -9,23 +10,51 @@ export const DEFAULT_RULE_TOGGLES = {
 
 export const PROMPT_VARIABLES = ['char', 'user', 'call', 'stage']
 
-export function resolvePromptVariables(character = {}, overrides = {}) {
+export function resolvePromptVariables(character = {}, overrides = {}, userPersona = null) {
   return {
     char: String(overrides.char || character.name || '角色'),
-    user: String(overrides.user || '你'),
-    call: String(overrides.call || character.callShort || character.callYou || '你'),
+    user: String(overrides.user || userPersona?.name || '你'),
+    call: String(overrides.call || userPersona?.callName || character.callShort || character.callYou || '你'),
     stage: String(overrides.stage || character.relationshipStageNote || '初识'),
   }
 }
 
-export function applyPromptVariables(text, character = {}, overrides = {}) {
-  const values = resolvePromptVariables(character, overrides)
+export function applyPromptVariables(text, character = {}, overrides = {}, userPersona = null) {
+  const values = resolvePromptVariables(character, overrides, userPersona)
   let result = String(text || '').replace(/\{\{(char|user|call|stage)\}\}/g, (_, key) => values[key])
   const originalCall = character.callShort || character.callYou
   if (overrides.call?.trim() && originalCall && originalCall !== values.call && originalCall !== '你') {
     result = result.split(originalCall).join(values.call)
   }
   return result
+}
+
+export function buildUserPersonaBlock(userPersona = null) {
+  if (!userPersona || typeof userPersona !== 'object') return ''
+  const fields = [['姓名','name'],['称呼','callName'],['性别','gender'],['代词','pronouns'],['简介','bio'],['关系偏好','relationshipPreferences']]
+  const lines = fields.map(([label,key]) => userPersona[key] ? `${label}：${typeof userPersona[key] === 'string' ? userPersona[key] : JSON.stringify(userPersona[key])}` : '').filter(Boolean)
+  return lines.length ? `【用户身份牌】\n${lines.join('\n')}\n注：仅使用此身份牌中的用户信息；不得推断、引用或泄露其他用户的数据。` : ''
+}
+
+const loreEntries = books => (books || []).filter(b => b && b.enabled !== false && b.mounted !== false).flatMap(b => (b.entries || []).filter(e => e && e.enabled !== false).map(e => ({ ...e, name: e.title || e.name, keys: e.keywords ?? e.keys, insertion_order: e.sortOrder ?? e.insertion_order, comment: e.triggerCondition?.note || e.comment, bookName: b.title || b.name || '' })))
+export function formatLorebooksBlock(lorebooks = []) { return loreEntries(lorebooks).map(e => `【世界书：${e.name || e.bookName || '条目'}】\n${e.content || ''}`).join('\n\n') }
+export function lorebooksToCharacterBook(lorebooks = [], personaName = '') {
+  return { name: personaName || '世界书', entries: loreEntries(lorebooks).map((e,i) => ({ name: e.name || '条目', keys: Array.isArray(e.keys) ? e.keys : (e.keys ? [e.keys] : []), content: e.content || '', enabled: e.enabled !== false, insertion_order: e.insertion_order ?? i, priority: e.priority ?? 10, comment: e.comment || '', extensions: e.extensions || {} })) }
+}
+export function buildStandaloneLorebookJson(lorebook = {}) { return { name: lorebook.title || lorebook.name || '世界书', entries: (lorebook.entries || []).map((e,i) => ({ name: e.title || e.name || '条目', keys: Array.isArray(e.keywords ?? e.keys) ? (e.keywords ?? e.keys) : ((e.keywords ?? e.keys) ? [e.keywords ?? e.keys] : []), content: e.content || '', enabled: e.enabled !== false, insertion_order: e.sortOrder ?? e.insertion_order ?? i, priority: e.priority ?? 10, comment: e.triggerCondition?.note || e.comment || '', extensions: e.extensions || {} })) } }
+
+export const CATEGORY_LABELS = { general:'通用', call:'称呼', diet:'忌口', promise:'约定', date:'重要日期', taboo:'雷点', preference:'偏好', event:'事件', emotion:'情绪', relationship:'关系', fact:'事实' }
+export function formatLayeredMemoriesBlock(memories = [], { includeExpired = false, today = '' } = {}) {
+  const rows = Array.isArray(memories) ? memories : []
+  const core = rows.filter(m => m && (m.layer === 'core' || m.type === 'core' || m.isCore))
+  const situationalAll = rows.filter(m => m && !core.includes(m))
+  const expired = situationalAll.filter(m => !includeExpired && today && m.expiresAt && m.expiresAt < today)
+  const situational = situationalAll.filter(m => !expired.includes(m))
+  const render = m => { const fields = m.fields && typeof m.fields === 'object' ? Object.entries(m.fields).map(([k,v])=>`${k}：${v}`).join('；') : (m.content || m.detail || m.text || ''); return `- ${m.title || m.name || '记忆'}${m.category ? `（${CATEGORY_LABELS[m.category] || m.category}）` : ''}：${fields}` }
+  const parts = []
+  if (core.length) parts.push(`【核心常驻记忆】\n${core.map(render).join('\n')}`)
+  if (situational.length) parts.push(`【情景记忆】\n${situational.map(m => `- 关键词：${(m.keywords || m.triggers || []).join ? (m.keywords || m.triggers || []).join('、') : (m.keywords || '')}\n  ${render(m)}`).join('\n')}`)
+  return { text: parts.join('\n\n'), coreCount: core.length, situationalCount: situational.length, expiredSkippedCount: expired.length }
 }
 
 export const RULE_TOGGLE_OPTIONS = [
@@ -210,7 +239,7 @@ export function getStoryStarters(character) {
  * 构建标准 SillyTavern Character Card V2（chara_card_v2）JSON 对象。
  * 严格隔离并剔除所有私人记忆（privateMemories / private_memories）。
  */
-export function buildSillyTavernCardV2(character, { prompt = '', activePos = null, author = '', variables = {} } = {}) {
+export function buildSillyTavernCardV2(character, { prompt = '', activePos = null, author = '', variables = {}, userPersona = null, lorebooks = [], rulebooks = [], generationHints = null, layeredMemories = null } = {}) {
   const safeChar = character && typeof character === 'object' ? { ...character } : {}
   // 显式剥离私人记忆，防止任何私人隐私泄露到导出文件中
   delete safeChar.privateMemories
@@ -254,6 +283,13 @@ export function buildSillyTavernCardV2(character, { prompt = '', activePos = nul
 
   const starters = getStoryStarters(safeChar)
 
+  const rawPromptText = String(prompt || '').trim()
+  const personaBlock = rawPromptText.includes('【用户身份牌】') ? '' : buildUserPersonaBlock(userPersona)
+  // V2 是公开角色卡，调用方即使误传私人记忆也不得进入卡片。
+  const memoriesBlock = ''
+  const ruleBlock = rulebooks?.length ? formatRulebooksPromptBlock(rulebooks, generationHints) : ''
+  const loreBlock = formatLorebooksBlock(lorebooks)
+  const systemPrompt = [rawPromptText, personaBlock, loreBlock, memoriesBlock, ruleBlock].filter(Boolean).join('\n\n')
   const card = {
     spec: 'chara_card_v2',
     spec_version: '2.0',
@@ -270,7 +306,7 @@ export function buildSillyTavernCardV2(character, { prompt = '', activePos = nul
       ]
         .filter(Boolean)
         .join('\n'),
-      system_prompt: String(prompt || '').trim(),
+      system_prompt: systemPrompt,
       post_history_instructions: safeChar.antiPuppetRule || '',
       alternate_greetings: starters,
       tags: Array.isArray(safeChar.tags) ? safeChar.tags : [],
@@ -284,15 +320,39 @@ export function buildSillyTavernCardV2(character, { prompt = '', activePos = nul
           scale: safeChar.scale || '',
           callYou: safeChar.callYou || '',
           storyStarters: starters,
+          userPersona: userPersona || null,
+          lorebooks: lorebooks || [],
+          rulebooks: rulebooks || [],
+          generationHints: generationHints || null,
         },
       },
     },
   }
   for (const key of ['description', 'personality', 'scenario', 'first_mes', 'mes_example', 'creator_notes', 'system_prompt', 'post_history_instructions']) {
-    card.data[key] = applyPromptVariables(card.data[key], safeChar, variables)
+    card.data[key] = applyPromptVariables(card.data[key], safeChar, variables, userPersona)
   }
-  card.data.alternate_greetings = card.data.alternate_greetings.map(value => applyPromptVariables(value, safeChar, variables))
+  card.data.alternate_greetings = card.data.alternate_greetings.map(value => applyPromptVariables(value, safeChar, variables, userPersona))
+  card.data.character_book = lorebooksToCharacterBook(lorebooks, safeChar.name || '')
   return card
+}
+
+export function buildPortableExportPack(character, options = {}) {
+  const { userPersona = null, lorebooks = [], rulebooks = [], generationHints = null, layeredMemories = null, ...cardOptions } = options
+  const safeCharacter = character && typeof character === 'object' ? { ...character } : {}
+  delete safeCharacter.privateMemories; delete safeCharacter.private_memories
+  let memories
+  if (Array.isArray(layeredMemories)) {
+    memories = formatLayeredMemoriesBlock(layeredMemories, { includeExpired: options.includeExpired, today: options.today })
+  } else if (layeredMemories && typeof layeredMemories === 'object' && Array.isArray(layeredMemories.entries)) {
+    memories = formatLayeredMemoriesBlock(layeredMemories.entries, { includeExpired: options.includeExpired, today: options.today })
+  } else if (layeredMemories && typeof layeredMemories === 'object' && 'text' in layeredMemories) {
+    memories = layeredMemories
+  } else {
+    memories = formatLayeredMemoriesBlock([], { includeExpired: options.includeExpired, today: options.today })
+  }
+  const sillyTavernV2 = buildSillyTavernCardV2(safeCharacter, { ...cardOptions, userPersona, lorebooks, rulebooks, generationHints })
+  const systemPrompt = [sillyTavernV2.data.system_prompt, memories.text].filter(Boolean).join('\n\n')
+  return { packVersion: '1.0', exportedAt: new Date().toISOString(), character: safeCharacter, userPersona, lorebooks, rulebooks, generationHints, memories, systemPrompt, sillyTavernV2 }
 }
 
 /**

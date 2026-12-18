@@ -49,7 +49,7 @@ export function renderCharacterResource(db, code, userId) {
     err.rpcCode = -32002
     throw err
   }
-  if (row.audit_status !== 'approved' && !(userId && row.author_user_id === userId)) {
+  if ((row.audit_status !== 'approved' || row.visibility === 'private') && !(userId && row.author_user_id === userId)) {
     const err = new Error(`资源不可读：character:///${normalized}`)
     err.rpcCode = -32002
     throw err
@@ -135,7 +135,7 @@ export function renderCharacterResource(db, code, userId) {
 export function listCharacterResources(db, userId) {
   const rows = db.all(
     `SELECT p.id, p.name, p.identity, s.code FROM short_codes s JOIN personas p ON p.id = s.persona_id
-      WHERE p.audit_status = 'approved' ORDER BY p.source_type, p.id`,
+      WHERE p.audit_status = 'approved' AND p.visibility = 'public' ORDER BY p.source_type, p.id`,
   )
   return rows.map((row) => ({
     uri: `character:///${row.code}`,

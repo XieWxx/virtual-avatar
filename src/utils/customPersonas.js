@@ -584,6 +584,15 @@ export function normalizeApiPersona(raw, fallback = null) {
   return {
     ...(fallback || {}),
     ...raw,
+    stageTemplateId: raw.stageTemplateId ?? fallback?.stageTemplateId ?? '',
+    lorebookIds: Array.isArray(raw.lorebookIds) ? raw.lorebookIds : (fallback?.lorebookIds || []),
+    lorebooks: Array.isArray(raw.lorebooks) ? raw.lorebooks : (fallback?.lorebooks || []),
+    attachedLorebooks: Array.isArray(raw.attachedLorebooks) ? raw.attachedLorebooks : (fallback?.attachedLorebooks || []),
+    rulebookIds: Array.isArray(raw.rulebookIds) ? raw.rulebookIds : (fallback?.rulebookIds || []),
+    rulebooks: Array.isArray(raw.rulebooks) ? raw.rulebooks : (fallback?.rulebooks || []),
+    attachedRulebooks: Array.isArray(raw.attachedRulebooks) ? raw.attachedRulebooks : (fallback?.attachedRulebooks || []),
+    generationHints: raw.generationHints ?? fallback?.generationHints ?? null,
+    scriptBriefing: raw.scriptBriefing ?? fallback?.scriptBriefing ?? null,
     visibility: raw.visibility || fallback?.visibility || 'public',
     promptStats: raw.promptStats || fallback?.promptStats || null,
     featureBadges: Array.isArray(raw.featureBadges) ? raw.featureBadges : (fallback?.featureBadges || []),
@@ -896,6 +905,11 @@ export async function publishPersonaViaApi(persona, { isEdit = false, turnstileT
   }
 
   const payload = {
+    stageTemplateId: persona.stageTemplateId || undefined,
+    lorebookIds: Array.isArray(persona.lorebookIds) ? persona.lorebookIds : [],
+    rulebookIds: Array.isArray(persona.rulebookIds) ? persona.rulebookIds : [],
+    generationHints: persona.generationHints ?? null,
+    scriptBriefing: persona.scriptBriefing ?? null,
     tags: Array.isArray(persona.tags) ? persona.tags : [],
     visibility: persona.visibility || 'public',
     turnstileToken,
@@ -1260,6 +1274,14 @@ export function workshopPreviewToCharacter(cfg, preview, existingId = null) {
           },
         ],
     groupCast,
+    stageTemplateId: cfg.stageTemplateId || '',
+    lorebookIds: Array.isArray(cfg.lorebookIds) ? cfg.lorebookIds : [],
+    lorebooks: Array.isArray(cfg.lorebooks) ? cfg.lorebooks : [],
+    attachedLorebooks: Array.isArray(cfg.attachedLorebooks) ? cfg.attachedLorebooks : [],
+    rulebookIds: Array.isArray(cfg.rulebookIds) ? cfg.rulebookIds : [],
+    rulebooks: Array.isArray(cfg.rulebooks) ? cfg.rulebooks : [],
+    attachedRulebooks: Array.isArray(cfg.attachedRulebooks) ? cfg.attachedRulebooks : [],
+    generationHints: cfg.generationHints ?? preview.generationHints ?? null,
     scriptBriefing: preview.scriptBriefing,
     // compiledPrompt 是发布与 MCP 读取的正式字段；保留旧字段仅兼容旧本地草稿。
     compiledPrompt: preview.compiledPrompt,

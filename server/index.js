@@ -12,6 +12,7 @@ import { createRouter, corsMiddleware, byokGuard, errors, readJsonBody, sendErro
 import { resolveUserContext } from './middleware/auth.js'
 import { registerAuthRoutes } from './routes/auth.js'
 import { registerPersonaRoutes } from './routes/personas.js'
+import { registerAssetRoutes } from './routes/assets.js'
 import { registerCollectionRoutes } from './routes/collections.js'
 import { registerBondRoutes } from './routes/bonds.js'
 import { registerMemoryRoutes } from './routes/memories.js'
@@ -75,6 +76,7 @@ export function createApp(overrides = {}) {
 
   registerAuthRoutes(router)
   registerPersonaRoutes(router)
+  registerAssetRoutes(router)
   registerCollectionRoutes(router)
   registerBondRoutes(router)
   registerMemoryRoutes(router)

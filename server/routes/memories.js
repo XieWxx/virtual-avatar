@@ -13,6 +13,16 @@ import { getOrCreateBond, loadCharacter } from './bonds.js'
 export const MEMORY_MAX_LENGTH = 200
 export const MEMORY_MAX_ITEMS = 80
 
+function safeParse(value, fallback) {
+  try { return JSON.parse(value || JSON.stringify(fallback)) } catch { return fallback }
+}
+
+function isValidCalendarDate(str) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(str)) return false
+  const d = new Date(`${str}T00:00:00Z`)
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === str
+}
+
 function toMemoryView(row) {
   return {
     id: row.id,
@@ -20,9 +30,28 @@ function toMemoryView(row) {
     memberName: row.member_name,
     content: row.content,
     source: row.source,
+    layer: row.layer,
+    category: row.category,
+    fields: safeParse(row.fields_json, {}),
+    keywords: safeParse(row.keywords_json, []),
+    expiresAt: row.expires_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }
+}
+
+function memoryMetadata(body, previous = {}) {
+  const layer = body.layer ?? previous.layer ?? 'core'
+  const category = body.category ?? previous.category ?? 'general'
+  const fields = body.fields ?? safeParse(previous.fields_json, {})
+  const keywords = body.keywords ?? safeParse(previous.keywords_json, [])
+  const expiresAt = body.expiresAt ?? previous.expires_at ?? ''
+  if (!['core', 'situational'].includes(layer)) throw errors.validation('记忆层级不合法')
+  if (!['general', 'call', 'diet', 'promise', 'date', 'taboo'].includes(category)) throw errors.validation('记忆分类不合法')
+  if (!fields || typeof fields !== 'object' || Array.isArray(fields) || JSON.stringify(fields).length > 1000) throw errors.validation('记忆字段不合法')
+  if (!Array.isArray(keywords) || keywords.length > 10 || keywords.some(word => typeof word !== 'string' || word.length > 24)) throw errors.validation('关键词不合法')
+  if (typeof expiresAt !== 'string' || (expiresAt && !isValidCalendarDate(expiresAt))) throw errors.validation('到期日期不合法')
+  return { layer, category, fieldsJson: JSON.stringify(fields), keywordsJson: JSON.stringify(keywords), expiresAt }
 }
 
 function listMemories(db, userId, personaId) {
@@ -75,6 +104,15 @@ export function seedMemoriesIfNeeded(db, userId, personaId) {
 }
 
 export function registerMemoryRoutes(router) {
+  router.get('/api/memories/expiring', async (ctx) => {
+    const user = ctx.resolveUser()
+    const withinDays = Number(ctx.query.withinDays ?? 7)
+    if (!Number.isInteger(withinDays) || withinDays < 0 || withinDays > 90) throw errors.validation('withinDays 必须在 0 到 90 之间')
+    const today = new Date().toISOString().slice(0, 10)
+    const cutoff = new Date(Date.now() + withinDays * 86400000).toISOString().slice(0, 10)
+    const rows = ctx.db.all(`SELECT m.*, p.name AS persona_name FROM private_memories m JOIN personas p ON p.id = m.persona_id WHERE m.user_id = ? AND m.expires_at != '' AND m.expires_at <= ? ORDER BY m.expires_at`, user.userId, cutoff)
+    return { items: rows.map(row => ({ ...toMemoryView(row), personaName: row.persona_name, daysLeft: Math.round((Date.parse(`${row.expires_at}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86400000), isExpired: row.expires_at < today })) }
+  })
   /* ---------- 读取（首次触发 seed 灌入） ---------- */
 
   router.get('/api/memories/:personaId', async (ctx) => {
@@ -100,6 +138,7 @@ export function registerMemoryRoutes(router) {
       throw errors.validation(`记忆内容不能超过 ${MEMORY_MAX_LENGTH} 字`)
     }
     const memberName = String(ctx.body.memberName || '').trim().slice(0, 40)
+    const meta = memoryMetadata(ctx.body)
 
     seedMemoriesIfNeeded(ctx.db, user.userId, ctx.params.personaId)
 
@@ -108,13 +147,14 @@ export function registerMemoryRoutes(router) {
 
     ctx.db.tx(() => {
       ctx.db.run(
-        `INSERT INTO private_memories (id, user_id, persona_id, member_name, content, source, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 'user', ?, ?)`,
+        `INSERT INTO private_memories (id, user_id, persona_id, member_name, content, source, layer, category, fields_json, keywords_json, expires_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'user', ?, ?, ?, ?, ?, ?, ?)`,
         id,
         user.userId,
         ctx.params.personaId,
         memberName,
         content,
+        meta.layer, meta.category, meta.fieldsJson, meta.keywordsJson, meta.expiresAt,
         now,
         now,
       )
@@ -153,11 +193,13 @@ export function registerMemoryRoutes(router) {
       ctx.params.personaId,
     )
     if (!existing) throw errors.notFound('记忆不存在')
+    const meta = memoryMetadata(ctx.body, existing)
 
     const now = new Date().toISOString()
     ctx.db.run(
-      'UPDATE private_memories SET content = ?, updated_at = ? WHERE id = ? AND user_id = ? AND persona_id = ?',
+      'UPDATE private_memories SET content = ?, layer = ?, category = ?, fields_json = ?, keywords_json = ?, expires_at = ?, updated_at = ? WHERE id = ? AND user_id = ? AND persona_id = ?',
       content,
+      meta.layer, meta.category, meta.fieldsJson, meta.keywordsJson, meta.expiresAt,
       now,
       ctx.params.memoryId,
       user.userId,

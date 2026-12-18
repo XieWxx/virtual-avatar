@@ -31,6 +31,16 @@ export function applySchema(db) {
     db.exec("ALTER TABLE personas ADD COLUMN visibility TEXT NOT NULL DEFAULT 'public'")
   }
   db.exec(sql)
+  const memoryColumns = new Set(db.prepare('PRAGMA table_info(private_memories)').all().map(column => column.name))
+  for (const [name, definition] of Object.entries({
+    layer: "TEXT NOT NULL DEFAULT 'core'",
+    category: "TEXT NOT NULL DEFAULT 'general'",
+    fields_json: "TEXT NOT NULL DEFAULT '{}'",
+    keywords_json: "TEXT NOT NULL DEFAULT '[]'",
+    expires_at: "TEXT NOT NULL DEFAULT ''",
+  })) {
+    if (!memoryColumns.has(name)) db.exec(`ALTER TABLE private_memories ADD COLUMN ${name} ${definition}`)
+  }
 }
 
 /**

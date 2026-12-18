@@ -175,11 +175,26 @@ CREATE TABLE IF NOT EXISTS private_memories (
   member_name   TEXT NOT NULL DEFAULT '',
   content       TEXT NOT NULL CHECK (length(content) >= 1 AND length(content) <= 200),
   source        TEXT NOT NULL CHECK (source IN ('seed', 'user', 'mcp')),
+  layer         TEXT NOT NULL DEFAULT 'core',
+  category      TEXT NOT NULL DEFAULT 'general',
+  fields_json   TEXT NOT NULL DEFAULT '{}',
+  keywords_json TEXT NOT NULL DEFAULT '[]',
+  expires_at    TEXT NOT NULL DEFAULT '',
   created_at    TEXT NOT NULL,
   updated_at    TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_private_memories_owner
   ON private_memories (user_id, persona_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS user_personas (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL, call_name TEXT NOT NULL DEFAULT '', gender TEXT NOT NULL DEFAULT '', pronouns TEXT NOT NULL DEFAULT '', bio TEXT NOT NULL DEFAULT '', relationship_preferences_json TEXT NOT NULL DEFAULT '[]', is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)), created_at TEXT NOT NULL, updated_at TEXT NOT NULL, deleted_at TEXT);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_user_personas_one_default ON user_personas(user_id) WHERE is_default = 1 AND deleted_at IS NULL;
+CREATE TABLE IF NOT EXISTS lorebooks (id TEXT PRIMARY KEY, owner_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', visibility TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('private', 'unlisted', 'public')), version INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, deleted_at TEXT);
+CREATE TABLE IF NOT EXISTS lorebook_entries (id TEXT PRIMARY KEY, lorebook_id TEXT NOT NULL REFERENCES lorebooks(id) ON DELETE CASCADE, title TEXT NOT NULL, keywords_json TEXT NOT NULL DEFAULT '[]', content TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)), priority INTEGER NOT NULL DEFAULT 0, sort_order INTEGER NOT NULL DEFAULT 0, trigger_condition_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS persona_lorebooks (persona_id TEXT NOT NULL REFERENCES personas(id) ON DELETE CASCADE, lorebook_id TEXT NOT NULL REFERENCES lorebooks(id) ON DELETE CASCADE, owner_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, position INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, PRIMARY KEY (persona_id, lorebook_id));
+CREATE TABLE IF NOT EXISTS stage_templates (id TEXT PRIMARY KEY, owner_user_id TEXT REFERENCES users(id) ON DELETE CASCADE, title TEXT NOT NULL, worldview TEXT NOT NULL DEFAULT '', sub_scene TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '', content_json TEXT NOT NULL DEFAULT '{}', visibility TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('private', 'unlisted', 'public')), created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS rulebooks (id TEXT PRIMARY KEY, owner_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', rules_json TEXT NOT NULL DEFAULT '{}', generation_hints_json TEXT NOT NULL DEFAULT '{}', visibility TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('private', 'unlisted', 'public')), version INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, deleted_at TEXT);
+CREATE TABLE IF NOT EXISTS persona_rulebooks (persona_id TEXT NOT NULL REFERENCES personas(id) ON DELETE CASCADE, rulebook_id TEXT NOT NULL REFERENCES rulebooks(id) ON DELETE CASCADE, owner_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, position INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, PRIMARY KEY (persona_id, rulebook_id));
+CREATE TABLE IF NOT EXISTS asset_snapshots (id TEXT PRIMARY KEY, owner_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, persona_id TEXT NOT NULL REFERENCES personas(id) ON DELETE CASCADE, version INTEGER NOT NULL, source TEXT NOT NULL CHECK (source IN ('generate', 'publish', 'export', 'rollback')), label TEXT NOT NULL DEFAULT '', snapshot_json TEXT NOT NULL, checksum TEXT NOT NULL, created_at TEXT NOT NULL, created_by TEXT NOT NULL, UNIQUE (persona_id, version));
 
 -- 13. 成就定格馆解锁表（仅 MCP unlock_achievement 工具写入）
 CREATE TABLE IF NOT EXISTS user_achievements (

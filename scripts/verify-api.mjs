@@ -1451,6 +1451,104 @@ async function testP0(api, accounts, app) {
   })
 }
 
+async function testP1(api, app) {
+  section('P1. 资产、快照与权限闭环')
+  const stamp = Date.now()
+  const a = await api.post('/api/auth/register', { email:`p1a_${stamp}@test.local`, password:'VerifyPass!2026', nickname:'P1作者' })
+  const b = await api.post('/api/auth/register', { email:`p1b_${stamp}@test.local`, password:'VerifyPass!2026', nickname:'P1访客' })
+  assert.equal(a.status, 201); assert.equal(b.status, 201)
+  const owner = a.body.sessionToken, other = b.body.sessionToken
+  let identityId, loreId, ruleId, personaId, stageId
+  await check('P1 身份牌创建与默认设置', async () => {
+    const r=await api.post('/api/user-personas',{name:'甲',isDefault:true},{token:owner}); assert.equal(r.status,201,r.text); identityId=r.body.item.id
+    const next=await api.post('/api/user-personas',{name:'乙'},{token:owner}); assert.equal(next.status,201)
+    assert.equal((await api.put(`/api/user-personas/${next.body.item.id}/default`,{}, {token:owner})).status,200)
+    const list=await api.get('/api/user-personas',{token:owner}); assert.equal(list.body.items.filter(x=>x.isDefault).length,1)
+  })
+  await check('P1 身份牌跨用户修改与删除拒绝', async () => {
+    assert.equal((await api.patch(`/api/user-personas/${identityId}`,{name:'越权'},{token:other})).status,403)
+    assert.equal((await api.del(`/api/user-personas/${identityId}`,{token:other})).status,403)
+  })
+  await check('P1 世界书创建及标准字段导入导出', async () => {
+    const r=await api.post('/api/lorebooks',{title:'世界',visibility:'public',entries:[{name:'地点',keys:['城堡'],content:'背景',insertion_order:4,comment:'说明'}]},{token:owner}); assert.equal(r.status,201,r.text); loreId=r.body.item.id
+    const ex=await api.get(`/api/lorebooks/${loreId}/export`,{token:owner}); assert.equal(ex.body.name,'世界'); assert.deepEqual(ex.body.entries[0].keys,['城堡']); assert.equal(ex.body.entries[0].insertion_order,4)
+  })
+  await check('P1 世界书整组替换及版本递增', async () => {
+    const r=await api.patch(`/api/lorebooks/${loreId}`,{entries:[{title:'新条目',keywords:['新'],content:'内容'}]},{token:owner}); assert.equal(r.status,200,r.text); assert.equal(r.body.item.version,2); assert.equal(r.body.item.entries.length,1)
+  })
+  await check('P1 世界书跨用户修改拒绝', async () => { assert.equal((await api.patch(`/api/lorebooks/${loreId}`,{title:'越权'},{token:other})).status,403) })
+  await check('P1 规则书创建及规则校验', async () => {
+    const r=await api.post('/api/rulebooks',{title:'规则',visibility:'public',rules:{meters:[{key:'trust',min:0,max:100}]}},{token:owner}); assert.equal(r.status,201,r.text); ruleId=r.body.item.id
+    const bad=await api.post('/api/rulebooks/validate',{rules:{meters:[{key:'x',min:8,max:2}]}}); assert.equal(bad.body.ok,false)
+    const overlap=await api.post('/api/rulebooks/validate',{rules:{meters:[{key:'x',min:0,max:10,bands:[{min:0,max:5},{min:5,max:10}]}]}}); assert.ok(overlap.body.warnings.length)
+  })
+  await check('P1 尺度冲突报错', async () => { const r=await api.post('/api/rulebooks/validate',{scale:'纯爱清水',extra:'强占有'}); assert.equal(r.body.ok,false) })
+  await check('P1 舞台模板私有隔离及跨用户删除拒绝', async () => {
+    const r=await api.post('/api/stage-templates',{title:'私人舞台',visibility:'private'},{token:owner}); assert.equal(r.status,201,r.text); stageId=r.body.item.id
+    assert.ok(!(await api.get('/api/stage-templates',{token:other})).body.items.some(x=>x.id===stageId))
+    assert.equal((await api.del(`/api/stage-templates/${stageId}`,{token:other})).status,403)
+  })
+  await check('P1 角色创建挂载及详情徽章', async () => {
+    const r=await api.post('/api/personas',{name:'P1角色',age:26,category:'他黏你',playMode:'长期陪伴',identity:'测试',lorebookIds:[loreId],rulebookIds:[ruleId],generationHints:{temperature:0.7},privateMemories:['秘密'],socialLinks:'秘密'},{token:owner}); assert.equal(r.status,201,r.text); personaId=r.body.persona.id
+    assert.deepEqual(r.body.persona.lorebookIds,[loreId]); assert.deepEqual(r.body.persona.rulebookIds,[ruleId]); assert.equal(r.body.persona.privateMemories,undefined); assert.equal(r.body.persona.socialLinks,undefined)
+    const d=await api.get(`/api/personas/${personaId}`,{token:owner}); assert.ok(d.body.persona.featureBadges.includes('含世界书')); assert.ok(d.body.persona.featureBadges.includes('含规则表'))
+  })
+  const today = new Date()
+  const dateOffset = days => new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() + days)).toISOString().slice(0, 10)
+  let futureMemoryId, expiredMemoryId
+  await check('P1 结构化记忆与到期提醒按用户隔离', async () => {
+    const core = await api.post(`/api/memories/${personaId}`, {content:'P1饮食偏好',layer:'core',category:'diet',fields:{avoid:'香菜'},keywords:['香菜'],expiresAt:dateOffset(1)},{token:owner})
+    assert.equal(core.status,201,core.text); futureMemoryId=core.body.item?.id || core.body.memory?.id
+    const old = await api.post(`/api/memories/${personaId}`, {content:'P1过期约定',layer:'situational',category:'promise',fields:{place:'公园'},keywords:['约定'],expiresAt:dateOffset(-1)},{token:owner})
+    assert.equal(old.status,201,old.text); expiredMemoryId=old.body.item?.id || old.body.memory?.id
+    const list=await api.get(`/api/memories/${personaId}`,{token:owner}); assert.equal(list.status,200)
+    const diet=list.body.items.find(x=>x.content==='P1饮食偏好'); const promise=list.body.items.find(x=>x.content==='P1过期约定')
+    assert.equal(diet.layer,'core'); assert.equal(diet.category,'diet'); assert.deepEqual(diet.fields,{avoid:'香菜'}); assert.deepEqual(diet.keywords,['香菜']); assert.equal(diet.expiresAt,dateOffset(1))
+    assert.equal(promise.layer,'situational'); assert.equal(promise.expiresAt,dateOffset(-1)); futureMemoryId=diet.id; expiredMemoryId=promise.id
+    const due=await api.get('/api/memories/expiring?withinDays=7',{token:owner}); assert.equal(due.status,200)
+    assert.equal(due.body.items.find(x=>x.id===futureMemoryId)?.isExpired,false); assert.equal(due.body.items.find(x=>x.id===futureMemoryId)?.daysLeft,1)
+    assert.equal(due.body.items.find(x=>x.id===expiredMemoryId)?.isExpired,true); assert.equal(due.body.items.find(x=>x.id===expiredMemoryId)?.daysLeft,-1)
+    const otherDue=await api.get('/api/memories/expiring?withinDays=7',{token:other}); assert.equal(otherDue.status,200); assert.ok(!otherDue.body.items.some(x=>x.id===futureMemoryId||x.id===expiredMemoryId))
+  })
+  await check('P1 记忆拒绝非法日期和超大元数据', async () => {
+    for (const extra of [{expiresAt:'2026-02-31'}, {fields:{large:'x'.repeat(1001)}}, {keywords:Array(11).fill('词')}, {keywords:['x'.repeat(25)]}]) {
+      const r=await api.post(`/api/memories/${personaId}`,{content:'P1非法元数据',...extra},{token:owner})
+      assert.ok(r.status>=400,r.text)
+    }
+  })
+  await check('P1 MCP 载入资产、身份和有效记忆并写入结构化记忆', async () => {
+    const conn=await api.get('/api/me',{token:owner}); assert.equal(conn.status,200)
+    const me=conn.body.user
+    const key=me.mcpUserKey
+    const auth=a.body.mcp.tokenOnce
+    const call=(id,name,args)=>api.post(`/mcp/${key}`,{jsonrpc:'2.0',id,method:'tools/call',params:{name,arguments:args}},{token:auth})
+    const loaded=await call(901,'load_persona',{code:personaId}); assert.equal(loaded.status,200,loaded.text); assert.notEqual(loaded.body.result?.isError,true,loaded.text)
+    const data=loaded.body.result.structuredContent; assert.ok(data.userPersona?.id); assert.notEqual(data.userPersona.name,'P1访客'); assert.ok(data.lorebooks.some(x=>x.id===loreId)); assert.ok(data.rulebooks.some(x=>x.id===ruleId)); assert.equal(data.generationHints.temperature,0.7); assert.ok(!data.memories.some(x=>x.id===expiredMemoryId))
+    const saved=await call(902,'save_persona_memory',{persona_id:personaId,summary:'P1 MCP 日期',layer:'situational',category:'date',fields:{event:'纪念日'},keywords:['纪念日'],expires_at:dateOffset(1)})
+    assert.equal(saved.status,200,saved.text); assert.notEqual(saved.body.result?.isError,true,saved.text)
+    const stored=(await api.get(`/api/memories/${personaId}`,{token:owner})).body.items.find(x=>x.content==='P1 MCP 日期')
+    assert.equal(stored.layer,'situational'); assert.equal(stored.category,'date'); assert.deepEqual(stored.fields,{event:'纪念日'}); assert.deepEqual(stored.keywords,['纪念日']); assert.equal(stored.expiresAt,dateOffset(1))
+    for (const extra of [{expires_at:'2026-02-31'}, {fields:{large:'x'.repeat(1001)}}, {keywords:Array(11).fill('词')}, {keywords:['x'.repeat(25)]}]) {
+      const rejected=await call(903,'save_persona_memory',{persona_id:personaId,summary:'P1 MCP 非法元数据',...extra})
+      assert.equal(rejected.body.result?.isError,true,rejected.text)
+    }
+  })
+  await check('P1 私有资产跨用户挂载拒绝', async () => {
+    const l=await api.post('/api/lorebooks',{title:'A 私有世界',visibility:'private'},{token:owner}); assert.equal(l.status,201,l.text)
+    const r=await api.post('/api/rulebooks',{title:'A 私有规则',visibility:'private'},{token:owner}); assert.equal(r.status,201,r.text)
+    const p=await api.post('/api/personas',{name:'B角色',age:26,category:'他黏你',playMode:'长期陪伴',identity:'测试'},{token:other}); assert.equal(p.status,201,p.text)
+    assert.equal((await api.put(`/api/personas/${p.body.persona.id}/lorebooks`,{lorebookIds:[l.body.item.id]},{token:other})).status,403)
+    assert.equal((await api.put(`/api/personas/${p.body.persona.id}/rulebooks`,{rulebookIds:[r.body.item.id]},{token:other})).status,403)
+  })
+  await check('P1 快照与回滚保持公开结构', async () => {
+    const v=await api.get(`/api/personas/${personaId}/versions`,{token:owner}); assert.ok(v.body.items.length>=1)
+    const detail=await api.get(`/api/personas/${personaId}/versions/${v.body.items[0].version}`,{token:owner}); assert.equal(detail.status,200,detail.text); assert.equal(detail.body.snapshot.snapshot.persona.name,'P1角色'); assert.deepEqual(detail.body.snapshot.snapshot.lorebookIds,[loreId]); assert.deepEqual(detail.body.snapshot.snapshot.rulebookIds,[ruleId])
+    const edit=await api.put(`/api/personas/${personaId}`,{name:'P1修改角色',lorebookIds:[],rulebookIds:[]},{token:owner}); assert.equal(edit.status,200,edit.text)
+    const roll=await api.post(`/api/personas/${personaId}/rollback`,{targetVersion:1},{token:owner}); assert.equal(roll.status,200,roll.text); assert.equal(roll.body.persona.name,'P1角色'); assert.deepEqual(roll.body.persona.lorebookIds,[loreId]); assert.equal(roll.body.persona.profile_json,undefined)
+  })
+  await check('P1 快照跨用户访问拒绝', async () => { assert.equal((await api.get(`/api/personas/${personaId}/versions`,{token:other})).status,403) })
+}
+
 /* ---------------- 主流程 ---------------- */
 
 async function main() {
@@ -1488,6 +1586,7 @@ async function main() {
     const { pendingId } = await test3_moderationAndShortCode(api)
     await testP1SessionIsolation(api, app, baseUrl, accounts, pendingId)
     await testP0(api, accounts, app)
+    await testP1(api, app)
     await test4_bondAndMemoryIsolation(api)
     await test5_mcp(api)
     await test6_worldClockAndInbox(api)

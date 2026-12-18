@@ -24,6 +24,15 @@ import {
 } from '../utils/privateMemories'
 import { ACHIEVEMENTS_UPDATED_EVENT, getAchievementsByCharId, syncAchievementsFromApi } from '../utils/userAchievements'
 import { resolveCharacterArt } from '../utils/characterArt'
+import { CATEGORY_LABELS } from '../utils/personaTools'
+
+const emptyMemoryMeta = { layer: 'core', category: 'general', keywords: '', expiresAt: '', fieldKey: '', fieldValue: '' }
+const memoryMetaFrom = item => ({ layer: item.layer || 'core', category: item.category || 'general', keywords: (item.keywords || []).join(', '), expiresAt: item.expiresAt || '', fieldKey: Object.keys(item.fields || {})[0] || '', fieldValue: Object.values(item.fields || {})[0] || '' })
+const memoryMetaPayload = meta => ({ layer: meta.layer, category: meta.category, keywords: meta.keywords.split(/[,，]/).map(s => s.trim()).filter(Boolean), expiresAt: meta.expiresAt, fields: meta.fieldKey.trim() ? { [meta.fieldKey.trim()]: meta.fieldValue.trim() } : {} })
+function MemoryMetaEditor({ value, onChange }) {
+  const set = (key, next) => onChange({ ...value, [key]: next })
+  return <details className="mt-2 rounded-xl bg-[#f0eefa] p-3 text-xs"><summary className="min-h-[44px] cursor-pointer font-bold text-plum">结构化信息 · 可选</summary><div className="grid gap-2 sm:grid-cols-2"><label>记忆层级<select className="mt-1 min-h-[44px] w-full rounded-lg border p-2" value={value.layer} onChange={e => set('layer', e.target.value)}><option value="core">核心常驻</option><option value="situational">情景短期</option></select></label><label>分类<select className="mt-1 min-h-[44px] w-full rounded-lg border p-2" value={value.category} onChange={e => set('category', e.target.value)}>{['general', 'call', 'diet', 'promise', 'date', 'taboo'].map(key => <option key={key} value={key}>{CATEGORY_LABELS[key]}</option>)}</select></label><label>关键词<input className="mt-1 min-h-[44px] w-full rounded-lg border p-2" value={value.keywords} onChange={e => set('keywords', e.target.value)} placeholder="逗号分隔" /></label><label>到期日期<input type="date" className="mt-1 min-h-[44px] w-full rounded-lg border p-2" value={value.expiresAt} onChange={e => set('expiresAt', e.target.value)} /></label><label>补充字段名<input className="mt-1 min-h-[44px] w-full rounded-lg border p-2" value={value.fieldKey} onChange={e => set('fieldKey', e.target.value)} /></label><label>补充字段值<input className="mt-1 min-h-[44px] w-full rounded-lg border p-2" value={value.fieldValue} onChange={e => set('fieldValue', e.target.value)} /></label></div><p className="mt-2 text-obsidian/60">情景记忆到期后可归档，并会在我的页面提醒。</p></details>
+}
 
 const SOURCE_META = {
   seed: { label: '初识档案', cls: 'bg-lavender text-plum' },
@@ -216,8 +225,10 @@ function MineBondDetailInner({ character }) {
   }, [character, revision])
 
   const [draft, setDraft] = React.useState('')
+  const [draftMeta, setDraftMeta] = React.useState(emptyMemoryMeta)
   const [editId, setEditId] = React.useState(null)
   const [editDraft, setEditDraft] = React.useState('')
+  const [editMeta, setEditMeta] = React.useState(emptyMemoryMeta)
   const memoriesRef = React.useRef(null)
   const draftRef = React.useRef(null)
 
@@ -238,14 +249,16 @@ function MineBondDetailInner({ character }) {
     if (e?.preventDefault) e.preventDefault()
     const text = draft.trim()
     if (!text) return
-    const next = addPrivateMemory(character, text, effectiveMemberName)
+    const next = addPrivateMemory(character, text, effectiveMemberName, memoryMetaPayload(draftMeta))
     setMemories(next)
     setDraft('')
+    setDraftMeta(emptyMemoryMeta)
   }
 
   const startEditMemory = mem => {
     setEditId(mem.id)
     setEditDraft(mem.content || '')
+    setEditMeta(memoryMetaFrom(mem))
   }
 
   const cancelEditMemory = () => {
@@ -256,7 +269,7 @@ function MineBondDetailInner({ character }) {
   const handleSaveEditMemory = memoryId => {
     const text = editDraft.trim()
     if (!text) return
-    const next = updatePrivateMemory(character, memoryId, text)
+    const next = updatePrivateMemory(character, memoryId, text, memoryMetaPayload(editMeta))
     setMemories(next)
     setEditId(null)
     setEditDraft('')
@@ -501,7 +514,7 @@ function MineBondDetailInner({ character }) {
               </p>
             </div>
             <span className="px-3 py-1 rounded-full text-[11px] font-semibold bg-lavender text-plum inline-flex items-center gap-1">
-              <AppIcon name="lock" size={11} /> 只读 HUD · 不可手动拖动
+              <AppIcon name="lock" size={11} /> 关系状态由互动实时更新 · 不可手动调整
             </span>
           </div>
 
@@ -741,7 +754,7 @@ function MineBondDetailInner({ character }) {
                 <button
                   type="button"
                   onClick={() => setLogsExpanded(v => !v)}
-                  className="mt-3 w-full py-2 rounded-2xl bg-surface text-[11px] font-bold text-plum hover:bg-lavender/60 transition inline-flex items-center justify-center gap-1.5"
+                  className="mt-3 min-h-[44px] w-full py-2 rounded-2xl bg-surface text-[11px] font-bold text-plum hover:bg-lavender/60 transition inline-flex items-center justify-center gap-1.5"
                 >
                   <AppIcon name={logsExpanded ? 'under' : 'down_s'} size={12} />
                   {logsExpanded
@@ -785,6 +798,7 @@ function MineBondDetailInner({ character }) {
               placeholder={`记一件希望${targetName}记得的小事（例如：不爱吃香菜、周末约好去看海），最多 200 字…`}
               className="w-full rounded-xl bg-white border border-black/[0.07] p-3 text-sm text-obsidian leading-relaxed outline-none resize-none placeholder:text-obsidian/35 focus:border-plum/50 transition"
             />
+            <MemoryMetaEditor value={draftMeta} onChange={setDraftMeta} />
             <div className="flex flex-wrap items-center justify-between gap-2 mt-2.5">
               <span className="text-[10px] text-obsidian/45">
                 {isGroup && activeMember ? `将以「${activeMember.name}」的名义记下 · ` : ''}
@@ -826,6 +840,7 @@ function MineBondDetailInner({ character }) {
                           rows={2}
                           className="w-full rounded-xl bg-white border border-plum/25 p-3 text-sm text-obsidian leading-relaxed outline-none resize-none focus:border-plum/50"
                         />
+                        <MemoryMetaEditor value={editMeta} onChange={setEditMeta} />
                         <div className="flex flex-wrap items-center justify-between gap-2 mt-2">
                           <span className="font-mono text-[10px] text-obsidian/45">
                             {editDraft.length}/{PRIVATE_MEMORY_MAX_LENGTH}
@@ -857,6 +872,7 @@ function MineBondDetailInner({ character }) {
                             <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${meta.cls}`}>
                               {meta.label}
                             </span>
+                            <span className="rounded-full bg-lavender px-2 py-0.5 text-[10px] text-plum">{mem.layer === 'situational' ? '情景短期' : '核心常驻'}</span><span className="rounded-full bg-white px-2 py-0.5 text-[10px] text-plum">{CATEGORY_LABELS[mem.category || 'general']}</span>{(mem.keywords || []).map(word => <span key={word} className="rounded-full bg-white px-2 py-0.5 text-[10px] text-plum">#{word}</span>)}{mem.expiresAt && <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] text-amber-800">{mem.expiresAt < new Date().toLocaleDateString('en-CA') ? '已过期' : `到期 ${mem.expiresAt}`}</span>}
                             {mem.memberName && (
                               <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-lavender text-plum">
                                 {mem.memberName}

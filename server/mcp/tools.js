@@ -8,6 +8,16 @@
 
 import { errors } from '../router.js'
 import { computeSilentTurn, createInitialBondRecord, getEffectiveBondSchema, classifyBondEvent, BOND_EVENT_TYPES, BOND_METRIC_CATALOG, buildBondReactionSummary, validateBondReactionConsistency } from '../services/bondEngine.js'
+
+function safeParse(value, fallback) {
+  try { return JSON.parse(value || JSON.stringify(fallback)) } catch { return fallback }
+}
+
+function isValidCalendarDate(str) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(str)) return false
+  const d = new Date(`${str}T00:00:00Z`)
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === str
+}
 import { emit } from '../services/mcpEvents.js'
 import { randomId } from '../middleware/auth.js'
 
@@ -38,6 +48,7 @@ export const MCP_TOOLS = [
       required: ['persona_id'],
       properties: {
         persona_id: { type: 'string' },
+        include_expired: { type: 'boolean' },
       },
     },
   },
@@ -71,6 +82,11 @@ export const MCP_TOOLS = [
         persona_id: { type: 'string' },
         summary: { type: 'string', minLength: 1, maxLength: MEMORY_MAX_LENGTH },
         member_name: { type: 'string', maxLength: 40 },
+        layer: { type: 'string', enum: ['core', 'situational'] },
+        category: { type: 'string', enum: ['general', 'call', 'diet', 'promise', 'date', 'taboo'] },
+        fields: { type: 'object' },
+        keywords: { type: 'array', items: { type: 'string' } },
+        expires_at: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
       },
     },
   },
@@ -196,12 +212,13 @@ function bondSnapshot(db, bond) {
   }
 }
 
-function memoriesOf(db, userId, personaId) {
+function memoriesOf(db, userId, personaId, includeExpired = false) {
   return db.all(
     'SELECT * FROM private_memories WHERE user_id = ? AND persona_id = ? ORDER BY updated_at DESC, created_at DESC',
     userId,
     personaId,
-  ).map((row) => ({
+  ).filter(row => includeExpired || row.layer !== 'situational' || !row.expires_at || row.expires_at >= new Date().toISOString().slice(0, 10)).map((row) => ({
+    layer: row.layer, category: row.category, fields: safeParse(row.fields_json, {}), keywords: safeParse(row.keywords_json, []), expiresAt: row.expires_at,
     id: row.id,
     content: row.content,
     memberName: row.member_name,
@@ -251,6 +268,7 @@ function seedMemoriesIfNeeded(db, userId, personaId) {
 
 /** 角色对当前用户是否可读（已过审或是本人创作） */
 function canAccessPersona(db, row, userId) {
+  if (row.visibility === 'private' && !(userId && row.author_user_id === userId)) return false
   if (row.audit_status === 'approved') return true
   return Boolean(userId && row.author_user_id === userId)
 }
@@ -311,6 +329,10 @@ export async function callTool(name, args, ctx) {
           bondReactionSummary: buildBondReactionSummary({ ...safeProfile, id: row.id }),
           bondReactionWarnings: validateBondReactionConsistency({ ...safeProfile, id: row.id }),
         },
+        userPersona: (() => { const r = db.get('SELECT * FROM user_personas WHERE user_id=? AND is_default=1 AND deleted_at IS NULL', userId); return r ? { id:r.id,name:r.name,callName:r.call_name,gender:r.gender,pronouns:r.pronouns,bio:r.bio,relationshipPreferences:JSON.parse(r.relationship_preferences_json||'[]') } : null })(),
+        lorebooks: db.all("SELECT l.* FROM persona_lorebooks p JOIN lorebooks l ON l.id=p.lorebook_id WHERE p.persona_id=? AND l.deleted_at IS NULL AND (l.owner_user_id=? OR l.visibility!='private') AND (? IS NULL OR ? = '' OR p.owner_user_id=?) ORDER BY p.position",row.id,userId,row.author_user_id,row.author_user_id,row.author_user_id).map(l=>({id:l.id,title:l.title,entries:db.all('SELECT * FROM lorebook_entries WHERE lorebook_id=? ORDER BY sort_order',l.id).map(e=>({title:e.title,keywords:JSON.parse(e.keywords_json||'[]'),content:e.content,enabled:Boolean(e.enabled)}))})),
+        rulebooks: db.all("SELECT r.* FROM persona_rulebooks p JOIN rulebooks r ON r.id=p.rulebook_id WHERE p.persona_id=? AND r.deleted_at IS NULL AND (r.owner_user_id=? OR r.visibility!='private') AND (? IS NULL OR ? = '' OR p.owner_user_id=?) ORDER BY p.position",row.id,userId,row.author_user_id,row.author_user_id,row.author_user_id).map(r=>({id:r.id,title:r.title,rules:JSON.parse(r.rules_json||'{}'),generationHints:JSON.parse(r.generation_hints_json||'{}')})),
+        generationHints: safeProfile.generationHints || {},
         bond: bond ? bondSnapshot(db, bond) : null,
         memories: memoriesOf(db, userId, row.id),
         stickers: safeProfile.stickers || [],
@@ -343,7 +365,7 @@ export async function callTool(name, args, ctx) {
         moodTag: bond?.mood_tag || '',
         turnCount: bond?.turn_count || 0,
         eventLogs: bond ? bondSnapshot(db, bond).eventLogs : [],
-        memories: memoriesOf(db, userId, personaId),
+        memories: memoriesOf(db, userId, personaId, args?.include_expired === true),
         achievements: allAchievements.map((ach) => ({
           id: ach.id,
           title: ach.title,
@@ -529,6 +551,9 @@ export async function callTool(name, args, ctx) {
       if (!row) throw new Error(`角色不存在：${personaId}`)
       if (!canAccessPersona(db, row, userId)) throw new Error(`角色尚未过审：${personaId}`)
 
+      const layer = args?.layer ?? 'core', category = args?.category ?? 'general', fields = args?.fields ?? {}, keywords = args?.keywords ?? [], expiresAt = args?.expires_at ?? ''
+      if (!['core','situational'].includes(layer) || !['general','call','diet','promise','date','taboo'].includes(category)) throw new Error('记忆分类无效')
+      if (!fields || typeof fields !== 'object' || Array.isArray(fields) || JSON.stringify(fields).length > 1000 || !Array.isArray(keywords) || keywords.length > 10 || keywords.some(x => typeof x !== 'string' || x.length > 24) || typeof expiresAt !== 'string' || (expiresAt && !isValidCalendarDate(expiresAt))) throw new Error('记忆字段无效')
       seedMemoriesIfNeeded(db, userId, personaId)
 
       // 幂等去重：跳过内容完全相同的最近项
@@ -557,13 +582,14 @@ export async function callTool(name, args, ctx) {
       const id = randomId('mem_')
       db.tx(() => {
         db.run(
-          `INSERT INTO private_memories (id, user_id, persona_id, member_name, content, source, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, 'mcp', ?, ?)`,
+          `INSERT INTO private_memories (id, user_id, persona_id, member_name, content, source, layer, category, fields_json, keywords_json, expires_at, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 'mcp', ?, ?, ?, ?, ?, ?, ?)`,
           id,
           userId,
           personaId,
           memberName,
           summary,
+          layer, category, JSON.stringify(fields), JSON.stringify(keywords), expiresAt,
           now,
           now,
         )

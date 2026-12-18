@@ -15,6 +15,7 @@ import {
   SESSION_CHANGED_EVENT,
 } from './utils/apiClient'
 import { syncPersonasFromApi } from './utils/customPersonas'
+import { syncAllAssetsFromApi } from './utils/assets'
 import { syncAllBondsFromApi } from './utils/userBonds'
 import { syncAchievementsFromApi } from './utils/userAchievements'
 import { syncWorldClockFromApi } from './utils/worldClock'
@@ -54,6 +55,7 @@ export default function App() {
       if (cancelled || seq !== bootSeq) return
       await Promise.all([
         safe(syncPersonasFromApi()),
+        safe(syncAllAssetsFromApi()),
         safe(syncAllBondsFromApi()),
         safe(syncAchievementsFromApi()),
         safe(syncWorldClockFromApi()),

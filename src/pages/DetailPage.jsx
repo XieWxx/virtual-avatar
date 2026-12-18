@@ -6,7 +6,7 @@ import '../components/HoloCard.css'
 import { CHARACTERS, buildCharacterPrompt, buildMcpConfigJson, buildSkillMarkdown, getLiveMcpInfo } from '../data'
 import {
   API_PERSONAS_CACHE_KEY, API_PERSONA_DETAIL_CACHE_KEY, PERSONA_DELETION_LEDGER_KEY, PERSONAS_UPDATED_EVENT,
-  fetchPersonaDetailFromApi, findCharacterById, getApiPersonaById, reactPersonaViaApi,
+  fetchPersonaDetailFromApi, findCharacterById, getApiPersonaById, getPublishedPersonas, reactPersonaViaApi,
 } from '../utils/customPersonas'
 import {
   BONDS_UPDATED_EVENT,
@@ -46,10 +46,15 @@ import {
   applyRuleTogglesToPrompt,
   applyPromptVariables,
   buildSillyTavernCardV2,
+  buildPortableExportPack,
+  buildStandaloneLorebookJson,
+  buildUserPersonaBlock,
+  formatLayeredMemoriesBlock,
   downloadJsonFile,
   estimatePromptStats,
   getStoryStarters,
 } from '../utils/personaTools'
+import { ASSETS_UPDATED_EVENT, getUserPersonas, getDefaultUserPersona, exportLorebookFromApi, listPersonaVersions, createPersonaVersion, rollbackPersonaVersion } from '../utils/assets'
 
 // 角色 → 全息卡映射：详情页与广场/拆卡共用同一套卡面与角色图。
 const CARD_FOR_CHAR = {
@@ -164,17 +169,43 @@ export default function DetailPage() {
   const [showCardPreview, setShowCardPreview] = React.useState(false)
   const [liveMcpInfo, setLiveMcpInfo] = React.useState(() => getLiveMcpInfo())
   const [locationContext, setLocationContext] = React.useState(getLocationContext)
+  const [userPersonas, setUserPersonas] = React.useState(getUserPersonas)
+  const [selectedUserPersonaId, setSelectedUserPersonaId] = React.useState(() => getDefaultUserPersona()?.id || '')
+  const manuallyClearedUserPersona = React.useRef(false)
+  const [includeExpired, setIncludeExpired] = React.useState(false)
+  const [versions, setVersions] = React.useState([])
+  const [versionBusy, setVersionBusy] = React.useState(false)
+  const refreshView = React.useCallback(() => {
+    setPersonaRevision(v => v + 1)
+    setBondRevision(v => v + 1)
+    setMemoryRevision(v => v + 1)
+    setLiveMcpInfo(getLiveMcpInfo())
+  }, [])
+  React.useEffect(() => {
+    const sync = () => {
+      const latest = getUserPersonas()
+      setUserPersonas(latest)
+      setSelectedUserPersonaId(current => latest.some(item => item.id === current) ? current : (!manuallyClearedUserPersona.current ? (getDefaultUserPersona()?.id || '') : ''))
+    }
+    window.addEventListener(ASSETS_UPDATED_EVENT, sync)
+    window.addEventListener(SESSION_CHANGED_EVENT, sync)
+    return () => { window.removeEventListener(ASSETS_UPDATED_EVENT, sync); window.removeEventListener(SESSION_CHANGED_EVENT, sync) }
+  }, [])
+  const selectedUserPersona = userPersonas.find(item => item.id === selectedUserPersonaId) || null
+  const lorebooks = c.lorebooks || c.attachedLorebooks || []
+  const rulebooks = c.rulebooks || c.attachedRulebooks || []
+  const today = new Date().toLocaleDateString('en-CA')
+  const layeredMemories = formatLayeredMemoriesBlock(getPrivateMemories(c), { includeExpired, today })
+  const isBackendAuthor = getPublishedPersonas().some(item => item.id === c.id && item.auditStatus !== 'local_only')
+  React.useEffect(() => {
+    if (!isBackendAuthor) return
+    listPersonaVersions(c.id).then(data => setVersions(Array.isArray(data) ? data : data?.items || data?.versions || [])).catch(() => setVersions([]))
+  }, [c.id, isBackendAuthor])
 
   React.useEffect(() => {
     let active = true
     let lastSessionKey = getSessionKey()
     let syncId = 0
-    const refreshView = () => {
-      setPersonaRevision(v => v + 1)
-      setBondRevision(v => v + 1)
-      setMemoryRevision(v => v + 1)
-      setLiveMcpInfo(getLiveMcpInfo())
-    }
     const sync = () => {
       const startKey = getSessionKey()
       const request = ++syncId
@@ -191,6 +222,8 @@ export default function DetailPage() {
       const nextKey = getSessionKey()
       if (nextKey === lastSessionKey) return
       lastSessionKey = nextKey
+      manuallyClearedUserPersona.current = false
+      setSelectedUserPersonaId(getDefaultUserPersona()?.id || '')
       setPromptVariables({ user: '', call: '', stage: '' })
       setIncludeExportAid(true)
       setCollectionOpen(false)
@@ -435,17 +468,18 @@ export default function DetailPage() {
     () => getPrivateMemories(c),
     [c, memoryRevision, sessionKey]
   )
-  const storyStarters = React.useMemo(() => getStoryStarters(c).map(s => applyPromptVariables(s, c, promptVariables)), [c, promptVariables])
+  const storyStarters = React.useMemo(() => getStoryStarters(c).map(s => applyPromptVariables(s, c, promptVariables, selectedUserPersona)), [c, promptVariables, selectedUserPersona])
   const rawPrompt = React.useMemo(
     () => buildCharacterPrompt(c, position, bond, selectedBondMember, c.playMode === '长期陪伴' ? formatLocationContext(locationContext) : ''),
     [c, position, bond, selectedBondMember, locationContext]
   )
   const fullPrompt = React.useMemo(
     () => {
-      const text = applyPromptVariables(applyRuleTogglesToPrompt(rawPrompt, c, ruleToggles), c, promptVariables)
-      return includeExportAid ? `${text}\n\n【开场建议】\n${storyStarters.join('\n')}\n\n【OOC 急救指令】\n${OOC_COMMANDS.slice(0, 2).map(item => applyPromptVariables(item.command, c, promptVariables)).join('\n')}` : text
+      const text = applyPromptVariables(applyRuleTogglesToPrompt(rawPrompt, c, ruleToggles), c, promptVariables, selectedUserPersona)
+      const withPersona = selectedUserPersona ? `${text}\n\n${buildUserPersonaBlock(selectedUserPersona)}` : text
+      return includeExportAid ? `${withPersona}\n\n【开场建议】\n${storyStarters.join('\n')}\n\n【OOC 急救指令】\n${OOC_COMMANDS.slice(0, 2).map(item => applyPromptVariables(item.command, c, promptVariables, selectedUserPersona)).join('\n')}` : withPersona
     },
-    [rawPrompt, c, ruleToggles, promptVariables, includeExportAid, storyStarters]
+    [rawPrompt, c, ruleToggles, promptVariables, includeExportAid, storyStarters, selectedUserPersona]
   )
   const promptStats = React.useMemo(() => estimatePromptStats(fullPrompt), [fullPrompt])
   const mcpJson = React.useMemo(() => buildMcpConfigJson(c), [c, liveMcpInfo])
@@ -505,13 +539,11 @@ export default function DetailPage() {
 
   const copyWithMemory = () => {
     if (!canUsePersona()) return
-    const savedLines = persistedMemories
-      .map((item, idx) => `${idx + 1}. ${String(item?.content || '').trim()}`)
-      .filter(line => !line.endsWith('. '))
+    const savedLines = layeredMemories.text ? [layeredMemories.text] : []
     const extraNote = memory.trim()
     const blocks = []
     if (savedLines.length > 0) {
-      blocks.push(`已保存私人记忆（共 ${savedLines.length} 条）：\n${savedLines.join('\n')}`)
+      blocks.push(`已保存私人记忆（共 ${layeredMemories.coreCount + layeredMemories.situationalCount} 条）：\n${savedLines.join('\n')}`)
     }
     if (extraNote) {
       blocks.push(`本次临时补充：\n${extraNote}`)
@@ -589,6 +621,7 @@ export default function DetailPage() {
       variables: promptVariables,
       activePos,
       author: c.authorName || '管我一下共创',
+      userPersona: selectedUserPersona, lorebooks, rulebooks, generationHints: c.generationHints,
     })
     const safeBase = String(c.name || c.id || 'persona').replace(/[\\/:*?"<>|]/g, '_')
     downloadJsonFile(`${safeBase}-chara_card_v2.json`, cardPayload)
@@ -1855,10 +1888,18 @@ export default function DetailPage() {
             {/* 5. 完整设定预览 + 主操作 */}
             <section className="rounded-3xl p-6 md:p-7" style={{ background: '#fff', border: '1px solid rgba(8,9,9,.06)' }}>
               <div className="mb-4 rounded-2xl bg-[#f6f4fc] p-3" aria-label="带走前变量替换">
+                <label className="block text-xs font-bold mb-2">我的身份牌<select className="mt-1 min-h-[44px] w-full rounded-xl border bg-white px-3" value={selectedUserPersonaId} onChange={event => { manuallyClearedUserPersona.current = !event.target.value; setSelectedUserPersonaId(event.target.value) }}><option value="">不使用身份牌</option>{userPersonas.map(item => <option key={item.id} value={item.id}>{item.name}{item.isDefault ? ' · 默认' : ''}</option>)}</select></label>
                 <div className="text-xs font-bold mb-2">带走前变量替换</div>
-                <div className="grid gap-2 sm:grid-cols-3">{[['user', '你的名字'], ['call', '希望他怎么叫你'], ['stage', '当前关系阶段']].map(([key, label]) => <label key={key} className="text-xs">{label} <input className="mt-1 w-full rounded-lg border p-2" value={promptVariables[key]} onChange={event => setPromptVariables(prev => ({ ...prev, [key]: event.target.value }))} placeholder={`{{${key}}}`} /></label>)}</div>
+                <div className="grid gap-2 sm:grid-cols-3">{[['user', '你的名字'], ['call', '希望他怎么叫你'], ['stage', '当前关系阶段']].map(([key, label]) => <label key={key} className="text-xs">{label} <input className="mt-1 min-h-[44px] w-full rounded-lg border p-2" value={promptVariables[key]} onChange={event => setPromptVariables(prev => ({ ...prev, [key]: event.target.value }))} placeholder={`{{${key}}}`} /></label>)}</div>
                 <div className="mt-2 flex flex-wrap items-center justify-between gap-2"><label className="text-xs"><input type="checkbox" checked={includeExportAid} onChange={event => setIncludeExportAid(event.target.checked)} /> 导出时附带开场建议与 OOC 急救指令</label><button type="button" className="min-h-[44px] rounded-lg border border-black/10 bg-white px-3 py-1.5 text-xs font-medium" onClick={() => setPromptVariables({ user: '', call: '', stage: '' })}>还原默认</button></div>
               </div>
+              <div className="mb-4 rounded-2xl bg-[#f6f4fc] p-4 text-xs space-y-3">
+                <div className="font-bold">挂载资产</div>
+                <div>世界书：{lorebooks.length ? lorebooks.map(book => <span key={book.id} className="mr-2 inline-flex items-center gap-1">{book.title || book.name || '世界书'}<button type="button" className="min-h-[44px] text-plum underline" onClick={async () => { try { const data = await exportLorebookFromApi(book.id); downloadJsonFile(`${book.title || book.name || '世界书'}.json`, data) } catch { downloadJsonFile(`${book.title || book.name || '世界书'}.json`, buildStandaloneLorebookJson(book)) } }}>导出</button></span>) : '无'}</div>
+                <div>规则书：{rulebooks.length ? rulebooks.map(book => book.name || book.title).join('、') : '无'}</div>
+                <div>生成参数建议：{c.generationHints ? [['temperature', 'temperature'], ['topP', 'top_p'], ['replyLength', '回复长度'], ['burstMode', '连发模式'], ['notes', '备注']].filter(([key]) => c.generationHints[key] !== undefined && c.generationHints[key] !== '').map(([key, label]) => `${label} ${c.generationHints[key]}`).join(' · ') || '无' : '无'}</div>
+              </div>
+              {isBackendAuthor && <div className="mb-4 rounded-2xl bg-[#f6f4fc] p-4 text-xs"><div className="font-bold">版本快照与回滚</div><button type="button" disabled={versionBusy} className="min-h-[44px] text-plum underline" onClick={async () => { setVersionBusy(true); try { await createPersonaVersion(c.id, {}); const data = await listPersonaVersions(c.id); setVersions(Array.isArray(data) ? data : data?.items || data?.versions || []) } catch (error) { notify({ kind: 'error', message: error.message }) } finally { setVersionBusy(false) } }}>保存当前版本快照</button>{versions.map(item => <div key={item.version || item.id} className="flex flex-wrap items-center justify-between gap-2 border-t py-2"><span>版本 {item.version || item.id}</span><button type="button" disabled={versionBusy} className="min-h-[44px] text-plum underline" onClick={async () => { setVersionBusy(true); try { await rollbackPersonaVersion(c.id, item.version || item.id); await fetchPersonaDetailFromApi(c.id); refreshView(); notify({ kind: 'success', message: '已回滚版本' }) } catch (error) { notify({ kind: 'error', message: error.message }) } finally { setVersionBusy(false) } }}>回滚到此版本</button></div>)}</div>}
               <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
                 <div className="flex flex-wrap items-center gap-2">
                   <div className="text-xs font-bold tracking-widest" style={{ color: '#8b84b8' }}>
@@ -2140,6 +2181,8 @@ export default function DetailPage() {
 
             {/* 6. 记忆 */}
             <section className="rounded-3xl p-6 md:p-7 space-y-3" style={{ background: '#fff', border: '1px solid rgba(8,9,9,.06)' }}>
+              <label className="flex min-h-[44px] items-center gap-2 text-xs"><input type="checkbox" checked={includeExpired} onChange={event => setIncludeExpired(event.target.checked)} />含已过期情景记忆</label>
+              <button type="button" className="min-h-[44px] w-full rounded-2xl bg-[#6a4bd0] px-4 text-white font-bold" onClick={() => downloadJsonFile(`${c.name || c.id}-portable-pack.json`, buildPortableExportPack(c, { prompt: fullPrompt, activePos, variables: promptVariables, userPersona: selectedUserPersona, lorebooks, rulebooks, generationHints: c.generationHints, layeredMemories: persistedMemories, includeExpired, today }))}>下载完整带走包 JSON</button>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="font-bold inline-flex items-center gap-2" style={soft}>
                   <AppIcon name="collection" size={16} style={{ color: '#6a4bd0' }} />

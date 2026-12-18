@@ -32,7 +32,10 @@ import {
   setAgentConnected,
   syncAgentStatusFromApi,
 } from '../utils/shortCode'
-import { getPrivateMemoryCharacters, PRIVATE_MEMORIES_EVENT } from '../utils/privateMemories'
+import { getPrivateMemoryCharacters, PRIVATE_MEMORIES_EVENT, syncExpiringMemoriesFromApi } from '../utils/privateMemories'
+import { ASSETS_UPDATED_EVENT, getUserPersonas, syncUserPersonasFromApi, createUserPersona, updateUserPersona, deleteUserPersona, setDefaultUserPersona, getLorebooks, syncLorebooksFromApi, createLorebook, updateLorebook, deleteLorebook, exportLorebookFromApi, getRulebooks, syncRulebooksFromApi, createRulebook, updateRulebook, deleteRulebook, validateRulebookViaApi, getStageTemplates, syncStageTemplatesFromApi, createStageTemplate, updateStageTemplate, deleteStageTemplate } from '../utils/assets'
+import { buildStandaloneLorebookJson, downloadJsonFile } from '../utils/personaTools'
+import { DEFAULT_GENERATION_HINTS, detectRuleConflicts } from '../utils/ruleConflict'
 import {
   ACHIEVEMENTS_UPDATED_EVENT,
   getAllMergedAchievements,
@@ -71,6 +74,64 @@ import AppIcon from '../icons/AppIcon'
 import { COLLECTIONS_UPDATED_EVENT, getCollections, syncCollectionsFromApi, createCollection, updateCollection, deleteCollection, addPersonaToCollection, removePersonaFromCollection } from '../utils/collections'
 import { notify } from '../components/AppFeedbackContext'
 export { default as Workshop } from './WorkshopPage'
+
+const ASSET_CONFIG = {
+  userPersonas: { label: '身份牌', get: getUserPersonas, sync: syncUserPersonasFromApi, create: createUserPersona, update: updateUserPersona, remove: deleteUserPersona, fields: ['name', 'callName', 'gender', 'pronouns', 'bio', 'relationshipPreferences'] },
+  lorebooks: { label: '世界书', get: getLorebooks, sync: syncLorebooksFromApi, create: createLorebook, update: updateLorebook, remove: deleteLorebook, fields: ['title', 'description', 'visibility'] },
+  rulebooks: { label: '规则书', get: getRulebooks, sync: syncRulebooksFromApi, create: createRulebook, update: updateRulebook, remove: deleteRulebook, fields: ['title', 'description', 'visibility'] },
+  stageTemplates: { label: '舞台模板', get: getStageTemplates, sync: syncStageTemplatesFromApi, create: createStageTemplate, update: updateStageTemplate, remove: deleteStageTemplate, fields: ['title', 'worldview', 'subScene', 'description', 'visibility', 'props', 'languageRule'] },
+}
+const ASSET_LABELS = { name: '名称', title: '标题', callName: '称呼', gender: '性别', pronouns: '代词', bio: '个人简介', relationshipPreferences: '关系偏好（逗号分隔）', description: '简介', visibility: '可见度', worldview: '世界观', subScene: '子场景', props: '道具清单（逗号分隔）', languageRule: '语言规则', keywords: '关键词（逗号分隔）', content: '内容', enabled: '启用', priority: '优先级', triggerCondition: '触发说明', min: '最小值', max: '最大值', thresholds: '分段阈值（每行如 0~30:保持克制）', operator: '组合方式', conditions: '条件（逗号或分号分隔）', instruction: '执行指令', temperature: '温度', topP: 'Top P', replyLength: '回复长度', burstMode: '连发模式', notes: '备注' }
+const splitValues = value => String(value || '').split(/[,，;；]/).map(part => part.trim()).filter(Boolean)
+const thresholdText = value => Array.isArray(value) ? value.map(part => `${part.min}~${part.max}:${part.instruction || ''}`).join('\n') : String(value || '')
+const parseThresholds = value => String(value || '').split(/\n/).map(line => line.trim()).filter(Boolean).map(line => {
+  const match = line.match(/^(-?\d+(?:\.\d+)?)\s*[~～-]\s*(-?\d+(?:\.\d+)?)\s*[:：]\s*(.+)$/)
+  if (!match) throw new Error(`分段阈值格式错误：${line}`)
+  return { min: Number(match[1]), max: Number(match[2]), instruction: match[3].trim() }
+})
+const prepareAsset = (kind, draft) => {
+  const { id, createdAt, updatedAt, props, languageRule, ...payload } = draft
+  if (kind === 'userPersonas') payload.relationshipPreferences = splitValues(payload.relationshipPreferences)
+  if (kind === 'stageTemplates') payload.content = { ...payload.content, props: splitValues(props), languageRule: languageRule || '' }
+  if (kind === 'lorebooks') payload.entries = (payload.entries || []).map(({ id: entryId, lorebookId, createdAt: entryCreated, updatedAt: entryUpdated, ...entry }) => ({ ...entry, keywords: splitValues(entry.keywords), triggerCondition: entry.triggerCondition ? { note: String(entry.triggerCondition).trim() } : {} }))
+  if (kind === 'rulebooks') payload.rules = { meters: (payload.rules?.meters || []).map(meter => ({ ...meter, thresholds: parseThresholds(meter.thresholds) })), compositeRules: (payload.rules?.compositeRules || []).map(rule => ({ ...rule, conditions: splitValues(rule.conditions) })) }
+  return payload
+}
+function AssetCenter() {
+  const [kind, setKind] = React.useState('userPersonas')
+  const [revision, setRevision] = React.useState(0)
+  const [editing, setEditing] = React.useState(null)
+  const [draft, setDraft] = React.useState({})
+  const [busy, setBusy] = React.useState(false)
+  const [validation, setValidation] = React.useState(null)
+  React.useEffect(() => { const sync = () => setRevision(v => v + 1); window.addEventListener(ASSETS_UPDATED_EVENT, sync); Promise.allSettled(Object.values(ASSET_CONFIG).map(config => config.sync())).then(sync); return () => window.removeEventListener(ASSETS_UPDATED_EVENT, sync) }, [])
+  const config = ASSET_CONFIG[kind]
+  const items = React.useMemo(() => config.get(), [kind, revision])
+  const change = (field, value) => setDraft(prev => ({ ...prev, [field]: value }))
+  const begin = item => {
+    const next = item ? structuredClone(item) : { [kind === 'userPersonas' ? 'name' : 'title']: '', visibility: 'private', entries: [], rules: { meters: [], compositeRules: [] }, generationHints: { ...DEFAULT_GENERATION_HINTS }, content: { props: [], languageRule: '', knownClues: [] } }
+    if (kind === 'userPersonas') next.relationshipPreferences = (next.relationshipPreferences || []).join(', ')
+    if (kind === 'stageTemplates') { next.props = (next.content?.props || []).join(', '); next.languageRule = next.content?.languageRule || '' }
+    if (kind === 'lorebooks') next.entries = (next.entries || []).map(entry => ({ ...entry, triggerCondition: entry.triggerCondition?.note ?? (typeof entry.triggerCondition === 'string' ? entry.triggerCondition : '') }))
+    if (kind === 'rulebooks') next.rules = { meters: (next.rules?.meters || []).map(meter => ({ ...meter, thresholds: thresholdText(meter.thresholds) })), compositeRules: (next.rules?.compositeRules || []).map(rule => ({ ...rule, conditions: (rule.conditions || []).join(', ') })) }
+    setEditing(item?.id || 'new'); setDraft(next); setValidation(null)
+  }
+  const save = async () => {
+    if (!(kind === 'userPersonas' ? draft.name : draft.title)?.trim()) return notify({ kind: 'error', message: '请填写名称或标题' })
+    setBusy(true)
+    try { const payload = prepareAsset(kind, draft); if (editing === 'new') await config.create(payload); else await config.update(editing, payload); setEditing(null); setRevision(v => v + 1); notify({ kind: 'success', message: '资产已保存' }) } catch (error) { notify({ kind: 'error', message: error.message }) } finally { setBusy(false) }
+  }
+  const remove = async item => { if (!window.confirm(`删除「${item.title || item.name}」？`)) return; setBusy(true); try { await config.remove(item.id); setRevision(v => v + 1); notify({ kind: 'success', message: '资产已删除' }) } catch (error) { notify({ kind: 'error', message: error.message }) } finally { setBusy(false) } }
+  const exportBook = async item => { const filename = `${item.title || item.name || '世界书'}.json`; try { downloadJsonFile(filename, await exportLorebookFromApi(item.id)) } catch { downloadJsonFile(filename, buildStandaloneLorebookJson(item)) } }
+  const setDefault = async item => { setBusy(true); try { await setDefaultUserPersona(item.id); setRevision(v => v + 1); notify({ kind: 'success', message: '已设为默认身份牌' }) } catch (error) { notify({ kind: 'error', message: error.message }) } finally { setBusy(false) } }
+  const input = 'min-h-[44px] w-full min-w-0 rounded-xl border border-black/10 bg-white px-3 text-sm'
+  const button = 'min-h-[44px] rounded-xl bg-[#f0eefa] px-3 text-sm font-bold text-[#6a4bd0] disabled:opacity-50'
+  const updateArray = (field, index, value, parent = null) => setDraft(prev => parent ? ({ ...prev, [parent]: { ...prev[parent], [field]: (prev[parent]?.[field] || []).map((item, i) => i === index ? value : item) } }) : ({ ...prev, [field]: (prev[field] || []).map((item, i) => i === index ? value : item) }))
+  const listEditor = (field, list, parent, defaults, fields) => <div className="space-y-2"><div className="font-bold">{field === 'entries' ? '世界书条目' : field === 'meters' ? '指标与阈值' : '组合规则'}</div>{list.map((item, index) => <div key={index} className="space-y-2 rounded-xl border bg-white p-2"><div className="grid gap-2 sm:grid-cols-2">{fields.map(key => <label key={key} className="min-w-0 text-xs">{ASSET_LABELS[key]}{key === 'enabled' ? <input className="ml-2 min-h-[44px]" type="checkbox" checked={item[key] !== false} onChange={e => updateArray(field, index, { ...item, [key]: e.target.checked }, parent)} /> : key === 'operator' ? <select className={input} value={item[key] || 'AND'} onChange={e => updateArray(field, index, { ...item, [key]: e.target.value }, parent)}><option value="AND">且（AND）</option><option value="OR">或（OR）</option></select> : key === 'thresholds' ? <textarea className={input} rows={3} value={item[key] || ''} onChange={e => updateArray(field, index, { ...item, [key]: e.target.value }, parent)} /> : <input className={input} type={['priority', 'min', 'max'].includes(key) ? 'number' : 'text'} value={Array.isArray(item[key]) ? item[key].join(', ') : item[key] ?? ''} onChange={e => updateArray(field, index, { ...item, [key]: ['keywords', 'conditions'].includes(key) ? e.target.value : ['priority', 'min', 'max'].includes(key) ? Number(e.target.value) : e.target.value }, parent)} />}</label>)}</div><button type="button" className={button} onClick={() => setDraft(prev => parent ? { ...prev, [parent]: { ...prev[parent], [field]: prev[parent][field].filter((_, i) => i !== index) } } : { ...prev, [field]: prev[field].filter((_, i) => i !== index) })}>删除此项</button></div>)}<button type="button" className={button} onClick={() => setDraft(prev => parent ? { ...prev, [parent]: { ...prev[parent], [field]: [...(prev[parent]?.[field] || []), defaults] } } : { ...prev, [field]: [...(prev[field] || []), defaults] })}>新增一项</button></div>
+  const results = kind === 'rulebooks' && editing ? (() => { try { return detectRuleConflicts({ rulebooks: [prepareAsset(kind, draft)] }) } catch (error) { return { errors: [error.message], warnings: [] } } })() : null
+  const resultList = (result, title) => <div className="min-w-0 text-sm"><p className="font-bold">{title}</p>{result?.errors?.length || result?.warnings?.length ? <><ul className="list-disc pl-5 text-red-700">{result.errors?.map((message, i) => <li key={i} className="break-words">错误：{message}</li>)}</ul><ul className="list-disc pl-5 text-amber-800">{result.warnings?.map((message, i) => <li key={i} className="break-words">提醒：{message}</li>)}</ul></> : <p>未检测到规则冲突</p>}</div>
+  return <section id="mine-panel-assets" role="tabpanel" className="mb-8 rounded-3xl border border-black/5 bg-white p-4 md:p-6"><h2 className="text-xl font-black text-[#6a4bd0]">我的资产</h2><div role="tablist" aria-label="资产类型" className="mt-3 flex gap-2 overflow-x-auto">{Object.entries(ASSET_CONFIG).map(([key, item], index, all) => <button key={key} id={`asset-tab-${key}`} role="tab" aria-selected={kind === key} aria-controls={`asset-panel-${key}`} tabIndex={kind === key ? 0 : -1} className={button} onClick={() => { setKind(key); setEditing(null) }} onKeyDown={e => { const i = e.key === 'ArrowRight' ? (index + 1) % all.length : e.key === 'ArrowLeft' ? (index - 1 + all.length) % all.length : e.key === 'Home' ? 0 : e.key === 'End' ? all.length - 1 : -1; if (i >= 0) { e.preventDefault(); setKind(all[i][0]); setEditing(null); e.currentTarget.parentElement.children[i]?.focus() } }}>{item.label}</button>)}</div><div role="tabpanel" id={`asset-panel-${kind}`} aria-labelledby={`asset-tab-${kind}`}><div className="mt-4 flex justify-end"><button className={button} onClick={() => begin(null)}>新增{config.label}</button></div><div className="mt-3 space-y-3">{items.map(item => <div key={item.id} className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#f0eefa] p-3"><div className="min-w-0"><div className="break-words font-bold">{item.title || item.name}</div><div className="text-xs text-obsidian/55">{kind === 'userPersonas' ? '仅本人可见' : (({ public: '公开', unlisted: '仅链接可见', private: '私有' })[item.visibility] || '私有')}{item.isDefault ? ' · 默认' : ''}</div></div><div className="flex flex-wrap gap-2"><button className={button} onClick={() => begin(item)}>编辑</button>{kind === 'userPersonas' && <button className={button} disabled={busy} onClick={() => setDefault(item)}>设为默认</button>}{kind === 'lorebooks' && <><button className={button} disabled={busy} onClick={async () => { setBusy(true); try { await config.update(item.id, { visibility: item.visibility === 'public' ? 'private' : 'public' }); setRevision(v => v + 1); notify({ kind: 'success', message: '可见度已更新' }) } catch (error) { notify({ kind: 'error', message: error.message }) } finally { setBusy(false) } }}>切换可见度</button><button className={button} onClick={() => exportBook(item)}>导出 JSON</button></>}<button className={button} disabled={busy} onClick={() => remove(item)}>删除</button></div></div>)}</div>{editing && <div className="mt-4 space-y-3 rounded-2xl border p-4"><h3 className="font-bold">{editing === 'new' ? '新增' : '编辑'}{config.label}</h3><div className="grid gap-3 sm:grid-cols-2">{config.fields.map(key => <label key={key} className="min-w-0 text-xs">{ASSET_LABELS[key]}{key === 'visibility' ? <select className={input} value={draft.visibility || 'private'} onChange={e => change(key, e.target.value)}><option value="private">私有</option><option value="unlisted">仅链接可见</option><option value="public">公开</option></select> : <input className={input} value={draft[key] ?? ''} onChange={e => change(key, e.target.value)} />}</label>)}</div>{kind === 'lorebooks' && listEditor('entries', draft.entries || [], null, { title: '', keywords: '', content: '', enabled: true, priority: 0, triggerCondition: '' }, ['title', 'keywords', 'content', 'enabled', 'priority', 'triggerCondition'])}{kind === 'rulebooks' && <><div className="grid gap-2 sm:grid-cols-2">{Object.entries({ ...DEFAULT_GENERATION_HINTS, ...draft.generationHints }).map(([key, value]) => <label key={key} className="min-w-0 text-xs">{ASSET_LABELS[key]}<input className={input} type={['temperature', 'topP'].includes(key) ? 'number' : 'text'} min={key === 'temperature' || key === 'topP' ? 0 : undefined} max={key === 'temperature' ? 2 : key === 'topP' ? 1 : undefined} step={['temperature', 'topP'].includes(key) ? 0.05 : undefined} value={value ?? ''} onChange={e => setDraft(prev => ({ ...prev, generationHints: { ...prev.generationHints, [key]: ['temperature', 'topP'].includes(key) ? Number(e.target.value) : e.target.value } }))} /></label>)}</div>{listEditor('meters', draft.rules?.meters || [], 'rules', { name: '', min: 0, max: 100, thresholds: '' }, ['name', 'min', 'max', 'thresholds'])}{listEditor('compositeRules', draft.rules?.compositeRules || [], 'rules', { name: '', operator: 'AND', conditions: '', instruction: '' }, ['name', 'operator', 'conditions', 'instruction'])}{resultList(results, '本地冲突检查')}<button className={button} onClick={async () => { try { setValidation(await validateRulebookViaApi(prepareAsset(kind, draft))) } catch (error) { notify({ kind: 'error', message: error.message }) } }}>服务端校验</button>{validation && resultList(validation, '服务端校验结果')}</>}<div className="flex flex-wrap gap-2"><button className={button} disabled={busy} onClick={save}>保存</button><button className={button} onClick={() => setEditing(null)}>取消</button></div></div>}</div></section>
+}
 
 /* ---------------- 我的 ---------------- */
 
@@ -115,7 +176,7 @@ function AuditBadge({ status, reason }) {
 
 export function Mine() {
   const [searchParams, setSearchParams] = useSearchParams()
-  const sections = ['overview', 'submissions', 'favorites', 'achievements', 'memories', 'settings']
+  const sections = ['overview', 'submissions', 'assets', 'favorites', 'achievements', 'memories', 'settings']
   const [section, setSection] = React.useState(() => sections.includes(searchParams.get('section')) ? searchParams.get('section') : 'overview')
   const selectSection = next => { setSection(next); setSearchParams({ section: next }) }
   React.useEffect(() => {
@@ -141,6 +202,8 @@ export function Mine() {
   const [liveMcp, setLiveMcp] = React.useState(() => getLiveMcpInfo())
   const [currentUser, setCurrentUser] = React.useState(() => getCurrentUser())
   const [online, setOnline] = React.useState(() => isBackendOnline())
+  const [expiringMemories, setExpiringMemories] = React.useState([])
+  React.useEffect(() => { let active = true; syncExpiringMemoriesFromApi(7, [...myPersonas, ...CHARACTERS]).then(items => { if (active) setExpiringMemories(Array.isArray(items) ? items : []) }).catch(() => {}); return () => { active = false } }, [myPersonas, memoryRevision])
 
   // 登录 / 注册 / 找回密码抽屉
   const [showAuthDrawer, setShowAuthDrawer] = React.useState(false)
@@ -726,7 +789,7 @@ export function Mine() {
       <PageHead title="我的" subtitle="你的角色、记忆与创作" />
 
       <nav role="tablist" aria-label="我的分区" className="mb-5 flex gap-1 overflow-x-auto rounded-2xl bg-white border border-black/[0.06] p-1">
-        {[['overview', '总览'], ['submissions', '我的投稿'], ['favorites', '我的收藏'], ['achievements', '成就墙'], ['memories', '记忆本'], ['settings', '设置']].map(([id, label], index, all) => (
+        {[['overview', '总览'], ['submissions', '我的投稿'], ['assets', '我的资产'], ['favorites', '我的收藏'], ['achievements', '成就墙'], ['memories', '记忆本'], ['settings', '设置']].map(([id, label], index, all) => (
           <button key={id} type="button" role="tab" aria-selected={section === id} aria-controls={`mine-panel-${id}`} tabIndex={section === id ? 0 : -1} className={`min-h-[44px] min-w-[88px] rounded-xl px-3 text-sm font-bold whitespace-nowrap ${section === id ? 'bg-obsidian text-white' : 'text-obsidian/60'}`} onClick={() => selectSection(id)} onKeyDown={e => { const i = e.key === 'ArrowRight' ? (index + 1) % all.length : e.key === 'ArrowLeft' ? (index - 1 + all.length) % all.length : e.key === 'Home' ? 0 : e.key === 'End' ? all.length - 1 : -1; if (i >= 0) { e.preventDefault(); selectSection(all[i][0]) } }}>{label}</button>
         ))}
       </nav>
@@ -798,6 +861,8 @@ export function Mine() {
         仅当你授权外部客户端接入专属 MCP / Skill 时同步记忆与成就；私人记忆仅本人可见，绝不进入公开广场。
       </div>
 
+      {expiringMemories.length > 0 && <div className="mb-5 rounded-2xl bg-amber-50 p-4 text-sm text-amber-900"><strong>记忆到期提醒</strong><div className="mt-2 flex flex-wrap gap-2">{expiringMemories.map(item => <Link key={`${item.personaId}-${item.id}`} className="min-h-[44px] rounded-xl bg-white px-3 py-2 underline" to={`/app/mine/bond/${item.personaId}#memories`}>{item.personaName || '角色'}：{item.isExpired ? '已过期' : `${item.daysLeft} 天后到期`}</Link>)}</div></div>}
+      {section === 'assets' && <AssetCenter />}
       {section === 'overview' && <div className="grid md:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
         {[
           ['已解锁心动成就', `${unlockedAchs.length} 枚`, `共 ${allAchievements.length} 枚图鉴`],
