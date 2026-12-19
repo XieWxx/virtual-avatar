@@ -65,6 +65,17 @@ export type FavoriteCharacterPage = {
   nextOffset: number | null;
   unavailableCount: number;
 };
+export type RelationshipAttributeSnapshot = { key: string; name: string; value: number; min: number; max: number; stageDescription: string };
+export type RelationshipSummaryCard = {
+  instanceId: string; characterId: string; characterName: string; characterDescription: string;
+  worldName: string; scenarioName: string; stage: string;
+  attributes: RelationshipAttributeSnapshot[];
+  recentInteraction: { event: string | null; summary: string; createdAt: string } | null;
+  updatedAt: string;
+};
+export type RelationshipPage = { items: RelationshipSummaryCard[]; nextOffset: number | null; unavailableCount: number };
+export type VisibleAttributeDelta = { key: string; name: string; before: number; after: number; delta: number; min: number; max: number; stageDescription: string };
+export type VisibleStateChange = { stageBefore: string; stageAfter: string; visibleChanges: VisibleAttributeDelta[] };
 export type PublicCharacterDetail = {
   id: string; name: string; description: string; opening?: string;
   world: {name: string; description: string};
@@ -112,6 +123,9 @@ export type StateChangeLog = {
   before: unknown;
   after: unknown;
   createdAt: string;
+  stageBefore?: string;
+  stageAfter?: string;
+  visibleChanges?: VisibleAttributeDelta[];
 };
 export type SaveSlot = {
   id: string;

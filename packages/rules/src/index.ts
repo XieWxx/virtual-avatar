@@ -2,6 +2,7 @@ import type {
   CharacterTemplate,
   EmotionState,
   RuleDefinition,
+  VisibleStateChange,
 } from "@guanwo/domain";
 import { STANDARD_EVENTS, STAGES } from "@guanwo/domain";
 import { AppError } from "@guanwo/shared";
@@ -20,6 +21,20 @@ export function initialState(t: CharacterTemplate): EmotionState {
     stage: "stranger",
     achievements: [],
     ruleUses: {},
+  };
+}
+export function stageDescription(a: CharacterTemplate["attributes"][number], value: number): string {
+  return a.stages.find((stage) => value <= stage.max)?.description ?? "当前状态";
+}
+export function computeVisibleStateChange(t: CharacterTemplate, beforeState: EmotionState, afterState: EmotionState): VisibleStateChange {
+  return {
+    stageBefore: beforeState.stage,
+    stageAfter: afterState.stage,
+    visibleChanges: t.attributes.filter((a) => a.visible).map((a) => {
+      const before = beforeState.values[a.key] ?? a.initial;
+      const after = afterState.values[a.key] ?? a.initial;
+      return { key: a.key, name: a.name, before, after, delta: after - before, min: a.min, max: a.max, stageDescription: stageDescription(a, after) };
+    }),
   };
 }
 export function explain(t: CharacterTemplate, s: EmotionState) {
@@ -118,6 +133,7 @@ export function evaluate(
     );
   return {
     state,
+    ...computeVisibleStateChange(t, s, state),
     changes,
     matchedRules: matched,
     expressionHints: hints,

@@ -115,6 +115,20 @@ export function createApp(path = ":memory:") {
   app.put("/api/v1/me/favorites/characters/:id", (req: any) => characters.favorite(user(req).id, req.params.id));
   app.delete("/api/v1/me/favorites/characters/unavailable", (req: any) => characters.removeUnavailableFavorites(user(req).id));
   app.delete("/api/v1/me/favorites/characters/:id", (req: any) => characters.unfavorite(user(req).id, req.params.id));
+  app.get("/api/v1/me/relationships", (req: any) => {
+    const userId = user(req).id;
+    const query = req.query ?? {};
+    const keys = Object.keys(query);
+    const invalid = () => new AppError("VALIDATION", "关系分页参数无效", 400, "请提供有效的 limit 和 offset");
+    if (keys.length !== 2 || keys.some((key) => key !== "limit" && key !== "offset")) throw invalid();
+    const parse = (value: unknown, min: number, max: number) => {
+      if (typeof value !== "string" || !/^[0-9]+$/.test(value)) throw invalid();
+      const number = Number(value);
+      if (!Number.isSafeInteger(number) || number < min || number > max) throw invalid();
+      return number;
+    };
+    return instances.relationships(userId, parse(query.limit, 1, 50), parse(query.offset, 0, 100000));
+  });
   app.get("/api/v1/characters", (req: any) => characters.list(user(req).id));
   app.post("/api/v1/characters", (req: any) =>
     characters.create(user(req).id, req.body),

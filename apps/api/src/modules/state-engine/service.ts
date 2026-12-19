@@ -58,7 +58,7 @@ export class StateEngineService {
         inst = this.instances.get(userId, charId);
       const previous = one<any>(
         this.db,
-        "SELECT event,source,result FROM events WHERE user_id=? AND instance_id=? AND idempotency_key=?",
+        "SELECT id,event,source,event_version,rule_version,result FROM events WHERE user_id=? AND instance_id=? AND idempotency_key=?",
         userId,
         inst.id,
         key,
@@ -71,7 +71,7 @@ export class StateEngineService {
             409,
             "请为新事件生成新的幂等键",
           );
-        return { ...JSON.parse(previous.result), duplicate: true };
+        return { ...JSON.parse(previous.result), eventId: previous.id, eventVersion: previous.event_version, ruleVersion: previous.rule_version, duplicate: true };
       }
       const at = now(),
         result = evaluate(t, inst.state, event, inst.boundaries, at),

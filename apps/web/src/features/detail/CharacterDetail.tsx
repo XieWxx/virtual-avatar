@@ -3,7 +3,7 @@ import type {PublicCharacterDetail,User} from '@guanwo/domain';
 import {discover} from '../characters/service';
 import './detail.css';
 
-type Props={id:string;user:User|null;onBack:()=>void;onLogin:(action:'favorite'|'relationship')=>void;onRelationship:()=>void;actionError?:string;returnTo?:'discover'|'favorites';favorite:boolean;favoriteError:string;onToggleFavorite:()=>Promise<void>};
+type Props={id:string;user:User|null;onBack:()=>void;onLogin:(action:'favorite'|'relationship')=>void;onRelationship:()=>void;actionError?:string;returnTo?:'discover'|'favorites'|'relationships';favorite:boolean;favoriteError:string;onToggleFavorite:()=>Promise<void>};
 export default function CharacterDetail({id,user,onBack,onLogin,onRelationship,actionError,returnTo='discover',favorite,favoriteError,onToggleFavorite}:Props){
   const[detail,setDetail]=useState<PublicCharacterDetail|null>(null);
   const[loading,setLoading]=useState(true);
@@ -12,7 +12,8 @@ export default function CharacterDetail({id,user,onBack,onLogin,onRelationship,a
   const[busy,setBusy]=useState(false);
   useEffect(()=>{let active=true;setLoading(true);setError('');setDetail(null);discover.detail(id).then(data=>{if(active)setDetail(data)}).catch(e=>{if(active)setError(e?.message??'详情加载失败')}).finally(()=>{if(active)setLoading(false)});return()=>{active=false}},[id,retry]);
   async function toggleFavorite(){if(!user){onLogin('favorite');return}if(busy)return;setBusy(true);try{await onToggleFavorite()}catch{}finally{setBusy(false)}}
-  return <main className="detail-page"><div className="detail-shell"><header className="detail-top"><button type="button" onClick={onBack} aria-label={`返回${returnTo==='favorites'?'我的收藏':'发现'}`}>‹ <span>{returnTo==='favorites'?'我的收藏':'发现'}</span></button><span>管我一下</span></header>
+  const backName=returnTo==='favorites'?'我的收藏':returnTo==='relationships'?'我的关系':'发现';
+  return <main className="detail-page"><div className="detail-shell"><header className="detail-top"><button type="button" onClick={onBack} aria-label={`返回${backName}`}>‹ <span>{backName}</span></button><span>管我一下</span></header>
     {loading?<div className="detail-state" role="status">正在打开角色详情…</div>:error?<div className="detail-state" role="alert"><h1>{error.includes('不存在')||error.includes('尚未发布')?'暂时看不到这位角色':'详情加载失败'}</h1><p>{error}</p><button onClick={()=>setRetry(x=>x+1)}>重试</button><button onClick={onBack}>返回{returnTo==='favorites'?'我的收藏':'发现'}</button></div>:detail&&<>
       <div className="detail-art" aria-label="暂无角色封面，暖光场景占位"><div className="detail-lamp"/><div className="detail-art-copy"><span className="detail-kicker">公开角色 · 一段新的相遇</span><h1>{detail.name}</h1><p>{detail.description}</p></div></div>
       <div className="detail-content"><section aria-labelledby="opening"><h2 id="opening">初见</h2><p className="detail-quote">{detail.opening?`“${detail.opening}”`:'这位角色还没有设置开场白。'}</p></section>
