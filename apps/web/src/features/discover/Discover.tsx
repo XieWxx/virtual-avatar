@@ -3,9 +3,9 @@ import type {PublicCharacterCard,User} from '@guanwo/domain';
 import {discover} from '../characters/service';
 import './discover.css';
 
-type Props={user:User|null;online:boolean;error:any;onClearError:()=>void;onLogin:()=>void;onView:(id:string)=>void;onFavoriteGuest:(id:string)=>void;onWorkbench:()=>void;onLogout:()=>void};
+type Props={user:User|null;active:boolean;online:boolean;error:any;onClearError:()=>void;onLogin:()=>void;onView:(id:string)=>void;onFavoriteGuest:(id:string)=>void;onWorkbench:()=>void;onLogout:()=>void};
 
-export default function Discover({user,online,error,onClearError,onLogin,onView,onFavoriteGuest,onWorkbench,onLogout}:Props){
+export default function Discover({user,active,online,error,onClearError,onLogin,onView,onFavoriteGuest,onWorkbench,onLogout}:Props){
   const[query,setQuery]=useState('');
   const[search,setSearch]=useState('');
   const[items,setItems]=useState<PublicCharacterCard[]>([]);
@@ -30,7 +30,7 @@ export default function Discover({user,online,error,onClearError,onLogin,onView,
     if(!user){setFavorites([]);return}
     discover.favorites().then(ids=>{if(active)setFavorites(ids)}).catch(()=>{if(active)setFavoriteError('收藏状态暂时无法加载，请刷新重试')});
     return()=>{active=false};
-  },[user]);
+  },[user,active]);
   async function loadMore(){if(nextOffset===null||moreLoading)return;setMoreLoading(true);setLoadError('');try{const page=await discover.list(search,nextOffset);setItems(current=>[...current,...page.items]);setNextOffset(page.nextOffset)}catch(e:any){setLoadError(e?.message??'更多角色加载失败')}finally{setMoreLoading(false)}}
   async function toggleFavorite(id:string){
     if(!user){onFavoriteGuest(id);return}
@@ -56,7 +56,7 @@ export default function Discover({user,online,error,onClearError,onLogin,onView,
       :loadError&&items.length===0?<div className="discover-message" role="alert"><strong>角色加载失败</strong><p>{loadError}</p><button type="button" onClick={()=>setRefresh(x=>x+1)}>重试加载</button></div>
       :!online&&items.length===0?null
       :items.length===0?<div className="discover-message" role="status"><strong>{search?'没有找到符合条件的角色':'还没有公开角色'}</strong><p>{search?'试试更短的名字，或清空搜索词。':'发布后的角色会出现在这里。'}</p>{search&&<button type="button" onClick={()=>{setQuery('');setSearch('')}}>清空搜索</button>}</div>
-      :<><div className="discover-masonry">{items.map((card,index)=><article className="discover-card" key={card.id}><div className={`discover-card-art art-${index%4}`} aria-hidden="true"><span className="discover-art-orb"/></div><div className="discover-card-body"><p className="discover-card-context">{card.worldName} · {card.scenarioName}</p><h3>{card.name}</h3><p className="discover-card-description">{card.description}</p>{card.sampleLine&&<p className="discover-card-line">“{card.sampleLine}”</p>}<p className="discover-creator">由 {card.creatorName} 创作</p><div className="discover-card-actions"><button type="button" className="discover-view" onClick={()=>onView(card.id)}>查看／建立关系</button><button type="button" className="discover-favorite" disabled={busyFavorite===card.id} aria-pressed={favorites.includes(card.id)} aria-label={`${favorites.includes(card.id)?'取消收藏':'收藏'}${card.name}`} onClick={()=>toggleFavorite(card.id)}>{favorites.includes(card.id)?'♥':'♡'}</button></div></div></article>)}</div>{loadError&&<div className="discover-message" role="alert">{loadError}</div>}{nextOffset!==null&&<button type="button" className="discover-more" disabled={moreLoading||!online} onClick={loadMore}>{moreLoading?'加载中…':'查看更多角色'}</button>}</>}
+      :<><div className="discover-masonry">{items.map((card,index)=><article className="discover-card" key={card.id}><div className={`discover-card-art art-${index%4}`} aria-hidden="true"><span className="discover-art-orb"/></div><div className="discover-card-body"><p className="discover-card-context">{card.worldName} · {card.scenarioName}</p><h3>{card.name}</h3><p className="discover-card-description">{card.description}</p>{card.sampleLine&&<p className="discover-card-line">“{card.sampleLine}”</p>}<p className="discover-creator">公开角色</p><div className="discover-card-actions"><button type="button" className="discover-view" onClick={()=>onView(card.id)}>查看角色</button><button type="button" className="discover-favorite" disabled={busyFavorite===card.id} aria-pressed={favorites.includes(card.id)} aria-label={`${favorites.includes(card.id)?'取消收藏':'收藏'}${card.name}`} onClick={()=>toggleFavorite(card.id)}>{favorites.includes(card.id)?'♥':'♡'}</button></div></div></article>)}</div>{loadError&&<div className="discover-message" role="alert">{loadError}</div>}{nextOffset!==null&&<button type="button" className="discover-more" disabled={moreLoading||!online} onClick={loadMore}>{moreLoading?'加载中…':'查看更多角色'}</button>}</>}
     </div>
   </main>
 }

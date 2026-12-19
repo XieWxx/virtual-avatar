@@ -1,6 +1,6 @@
 import { id, now, AppError, requireString } from "@guanwo/shared";
 import { validateTemplate } from "@guanwo/domain";
-import type { CharacterTemplate, PublicCharacterCard, PublicCharacterPage } from "@guanwo/domain";
+import type { CharacterTemplate, PublicCharacterCard, PublicCharacterPage, PublicCharacterDetail } from "@guanwo/domain";
 import { companionTemplate } from "@guanwo/rules";
 import type { DB } from "../../db.js";
 import { one, all, run } from "../../db.js";
@@ -136,9 +136,9 @@ export class CharacterService {
       throw new AppError("VALIDATION", "分页位置无效", 400, "请重新加载列表");
     const query = (rawQuery ?? "").toString().trim();
     const pattern = `%${query.replace(/[\\%_]/g, "\\$&")}%`;
-    const rows = all<{ payload: string; owner_id: string }>(
+    const rows = all<{ payload: string }>(
       this.db,
-      `SELECT payload,owner_id FROM characters WHERE status='published'
+      `SELECT payload FROM characters WHERE status='published'
        AND (?='' OR json_extract(payload,'$.name') LIKE ? ESCAPE '\\'
          OR json_extract(payload,'$.description') LIKE ? ESCAPE '\\'
          OR json_extract(payload,'$.world.name') LIKE ? ESCAPE '\\'
@@ -155,10 +155,20 @@ export class CharacterService {
         worldName: character.world.name,
         scenarioName: character.scenario.name,
         sampleLine: character.persona?.sampleLine,
-        creatorName: `创作者 ${row.owner_id.slice(0, 6)}`,
       };
     });
     return { items, nextOffset: rows.length > 24 ? offset + 24 : null };
+  }
+  publicDetail(charId: string): PublicCharacterDetail {
+    const row = one<{payload:string}>(this.db, "SELECT payload FROM characters WHERE id=? AND status='published'", charId);
+    if (!row) throw new AppError("NOT_FOUND", "角色不存在或尚未发布", 404, "请返回发现页选择公开角色");
+    const character = JSON.parse(row.payload) as CharacterTemplate;
+    return {
+      id: character.id, name: character.name, description: character.description,
+      opening: character.persona?.sampleLine,
+      world: {name: character.world.name, description: character.world.description},
+      story: {name: character.scenario.name, summary: character.scenario.summary},
+    };
   }
   favorites(userId: string): string[] {
     return all<{ character_id: string }>(

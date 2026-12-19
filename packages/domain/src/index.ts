@@ -57,9 +57,14 @@ export type PublicCharacterCard = {
   worldName: string;
   scenarioName: string;
   sampleLine?: string;
-  creatorName: string;
 };
 export type PublicCharacterPage = { items: PublicCharacterCard[]; nextOffset: number | null };
+export type PublicCharacterDetail = {
+  id: string; name: string; description: string; opening?: string;
+  world: {name: string; description: string};
+  story: {name: string; summary: string};
+  initialScene?: string;
+};
 export type EmotionState = {
   values: Record<string, number>;
   stage: string;
