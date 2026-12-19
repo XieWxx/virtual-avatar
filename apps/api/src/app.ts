@@ -94,6 +94,10 @@ export function createApp(path = ":memory:") {
     auth.revokeToken(user(req).id, req.params.id),
   );
   app.get("/api/v1/characters/preset", () => characters.preset());
+  app.get("/api/v1/discover/characters", (req: any) => characters.publicList(req.query?.q, req.query?.offset));
+  app.get("/api/v1/me/favorites/characters", (req: any) => characters.favorites(user(req).id));
+  app.put("/api/v1/me/favorites/characters/:id", (req: any) => characters.favorite(user(req).id, req.params.id));
+  app.delete("/api/v1/me/favorites/characters/:id", (req: any) => characters.unfavorite(user(req).id, req.params.id));
   app.get("/api/v1/characters", (req: any) => characters.list(user(req).id));
   app.post("/api/v1/characters", (req: any) =>
     characters.create(user(req).id, req.body),

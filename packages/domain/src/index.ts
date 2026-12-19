@@ -50,6 +50,16 @@ export type CharacterTemplate = {
   createdAt: string;
   updatedAt: string;
 };
+export type PublicCharacterCard = {
+  id: string;
+  name: string;
+  description: string;
+  worldName: string;
+  scenarioName: string;
+  sampleLine?: string;
+  creatorName: string;
+};
+export type PublicCharacterPage = { items: PublicCharacterCard[]; nextOffset: number | null };
 export type EmotionState = {
   values: Record<string, number>;
   stage: string;

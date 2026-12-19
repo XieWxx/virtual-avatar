@@ -1,23 +1,54 @@
 import {useEffect,useState} from 'react';
 import type {User,CharacterTemplate} from '@guanwo/domain';
-import {getToken} from './features/api/client';
+import {getToken,clearLocalUser} from './features/api/client';
 import {auth} from './features/auth/service';
-import {characters} from './features/characters/service';
-import {Alert,Button,Card,Field,Toast,Badge} from './components/ui';
-import {MasonryGallery} from './components/scene/MasonryGallery';
+import {characters,discover} from './features/characters/service';
+import {Alert,Button,Card,EmptyState,Field,Toast,Badge} from './components/ui';
+import Discover from './features/discover/Discover';
 import Wizard from './features/workshop/Wizard';
 import Runtime from './features/runtime/Runtime';
-import {friendly} from './features/experience/copy';
+
+type Page='discover'|'auth'|'workbench'|'wizard'|'runtime';
+type Intent={kind:'favorite'|'view'|'workbench';id?:string};
+
 export default function App(){
- const[user,setUser]=useState<User|null>(null),[checking,setChecking]=useState(!!getToken()),[page,setPage]=useState<'home'|'wizard'|'runtime'>('home'),[selected,setSelected]=useState<CharacterTemplate|null>(null),[list,setList]=useState<CharacterTemplate[]>([]),[error,setError]=useState<any>(null),[toast,setToast]=useState(''),[online,setOnline]=useState(navigator.onLine),[developer,setDeveloper]=useState(false);
- useEffect(()=>{if(getToken())auth.me().then(setUser).catch(()=>setUser(null)).finally(()=>setChecking(false))},[]);
- useEffect(()=>{const on=()=>setOnline(navigator.onLine);window.addEventListener('online',on);window.addEventListener('offline',on);return()=>{window.removeEventListener('online',on);window.removeEventListener('offline',on)}},[]);
- useEffect(()=>{if(user&&page==='home')characters.list().then(setList).catch(setError)},[user,page]);
- function flash(s:string){setToast(friendly(s));setTimeout(()=>setToast(''),3000)}
- async function start(){try{setError(null);setSelected(await characters.preset());setPage('wizard')}catch(e){setError(e)}}
- async function logout(){try{await auth.logout()}catch{}setDeveloper(false);setUser(null);setSelected(null);setList([]);setPage('home')}
- if(checking)return <main className="shell"><p role="status">正在恢复你的会话…</p></main>;
- return <>{!online&&<div className="offline" role="status">当前离线；保存和互动需要网络连接</div>}<main className="shell"><header className="topbar"><span className="brand">管我一下</span>{user&&<div className="row"><span className="meta">{user.email}</span><label className="row"><input type="checkbox" checked={developer} onChange={e=>setDeveloper(e.target.checked)}/>开发者模式</label><Button compact variant="ghost" onClick={logout}>退出登录</Button></div>}</header>
- {!user?<AuthScreen onLogin={setUser}/>:page==='home'?<div className="stack"><h1>让关系慢慢发生</h1><p className="muted">从一个暖光场景开始，创造会回应你的角色。</p>{error&&<Alert message={error.message} hint={error.recoveryHint} action="重试" onAction={()=>characters.list().then(setList).catch(setError)}/>}<div className="welcome-gallery"><MasonryGallery/></div>{list.length===0?<Card><h2>还没有角色</h2><p className="muted">选一处相遇的地方，开始你们的故事。</p></Card>:list.map(c=><Card key={c.id}><div className="stack"><div className="row between"><h2>{c.name}</h2><Badge success={c.status==='published'}>{c.status==='published'?'已发布':'草稿'}</Badge></div><p>{friendly(c.description)}</p>{developer&&<p className="meta">版本 {c.version} · {new Date(c.updatedAt).toLocaleString('zh-CN')}</p>}<div className="row">{c.status==='draft'&&<Button variant="secondary" onClick={()=>{setSelected(c);setPage('wizard')}}>继续编辑</Button>}<Button variant="ghost" onClick={()=>{setSelected(c);setPage('runtime')}}>进入关系</Button></div></div></Card>)}<Button onClick={start}>创建角色</Button></div>:page==='wizard'&&selected?<Wizard user={user} initial={selected} developer={developer} onBack={()=>setPage('home')} onSaved={c=>setSelected(c)} onPublished={c=>{setSelected(c);setPage('runtime');flash('角色已发布')}}/>:selected?<Runtime character={selected} developer={developer} setDeveloper={setDeveloper} onBack={()=>setPage('home')} flash={flash}/>:null}</main><Toast message={toast}/></>
+  const[user,setUser]=useState<User|null>(null);
+  const[checking,setChecking]=useState(!!getToken());
+  const[page,setPage]=useState<Page>('discover');
+  const[intent,setIntent]=useState<Intent|null>(null);
+  const[selected,setSelected]=useState<CharacterTemplate|null>(null);
+  const[list,setList]=useState<CharacterTemplate[]>([]);
+  const[error,setError]=useState<any>(null);
+  const[toast,setToast]=useState('');
+  const[online,setOnline]=useState(navigator.onLine);
+  useEffect(()=>{if(getToken())auth.me().then(setUser).catch(()=>{clearLocalUser();setUser(null)}).finally(()=>setChecking(false))},[]);
+  useEffect(()=>{const on=()=>setOnline(navigator.onLine);window.addEventListener('online',on);window.addEventListener('offline',on);return()=>{window.removeEventListener('online',on);window.removeEventListener('offline',on)}},[]);
+  useEffect(()=>{if(user&&page==='workbench')characters.list().then(data=>{setList(data);setError(null)}).catch(setError)},[user,page]);
+  function flash(message:string){setToast(message);window.setTimeout(()=>setToast(''),3000)}
+  function requireLogin(next:Intent){setIntent(next);setPage('auth')}
+  async function view(id:string,authenticated=!!user){
+    if(!authenticated){requireLogin({kind:'view',id});return}
+    try{setError(null);setSelected(await characters.get(id));setPage('runtime')}catch(e){setError(e);setPage('discover')}
+  }
+  async function loggedIn(nextUser:User){
+    const next=intent;setIntent(null);
+    if(next?.kind==='favorite'&&next.id){try{await discover.favorite(next.id);flash('已加入收藏')}catch{flash('收藏失败，请重试')}}
+    setUser(nextUser);setPage('discover');
+    if(next?.kind==='workbench')setPage('workbench');
+    if(next?.kind==='view'&&next.id)await view(next.id,true);
+  }
+  async function start(){try{setError(null);setSelected(await characters.preset());setPage('wizard')}catch(e){setError(e)}}
+  async function logout(){try{await auth.logout()}catch{}setUser(null);setSelected(null);setList([]);setPage('discover')}
+  if(checking)return <main className="shell"><p role="status">正在校验会话…</p></main>;
+  return <>
+    {page==='discover'?<Discover user={user} online={online} error={error} onClearError={()=>setError(null)} onLogin={()=>{setIntent(null);setPage('auth')}} onView={id=>view(id)} onFavoriteGuest={id=>requireLogin({kind:'favorite',id})} onWorkbench={()=>user?setPage('workbench'):requireLogin({kind:'workbench'})} onLogout={logout}/>
+    :<main className="shell"><header className="topbar"><span className="brand">管我一下</span><div className="row"><Button compact variant="ghost" onClick={()=>{setIntent(null);setPage('discover')}}>返回发现</Button>{user&&<Button compact variant="ghost" onClick={logout}>退出登录</Button>}</div></header>
+      {page==='auth'?<AuthScreen onLogin={loggedIn}/>
+      :page==='workbench'&&user?<div className="stack"><h1>我的角色</h1>{error&&<Alert message={error.message??'加载失败'} hint={error.recoveryHint} action="重试" onAction={()=>characters.list().then(setList).catch(setError)}/>}{list.length===0?<EmptyState title="还没有角色" description="从轻剧情陪伴型模板开始创建角色。" action="创建角色" onAction={start}/>:<><Button onClick={start}>创建角色</Button>{list.map(c=><Card key={c.id}><div className="stack"><div className="row between"><h2 style={{margin:0}}>{c.name}</h2><Badge success={c.status==='published'}>{c.status==='published'?'已发布':'草稿'}</Badge></div><p>{c.description}</p><p className="meta">版本 {c.version} · 更新于 {new Date(c.updatedAt).toLocaleString('zh-CN')}</p><div className="row">{c.status==='draft'&&<Button variant="secondary" onClick={()=>{setSelected(c);setPage('wizard')}}>继续编辑</Button>}<Button variant="ghost" onClick={()=>{setSelected(c);setPage('runtime')}}>运行与验证</Button></div></div></Card>)}</>}</div>
+      :page==='wizard'&&selected&&user?<Wizard user={user} initial={selected} onBack={()=>setPage('workbench')} onSaved={setSelected} onPublished={c=>{setSelected(c);setPage('runtime');flash('角色已发布')}}/>
+      :page==='runtime'&&selected?<Runtime character={selected} onBack={()=>setPage('discover')} flash={flash}/>:null}</main>}
+    <Toast message={toast}/>
+  </>
 }
-function AuthScreen({onLogin}:{onLogin:(u:User)=>void}){const[mode,setMode]=useState<'login'|'register'>('login'),[email,setEmail]=useState(''),[password,setPassword]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState<any>(null);async function submit(){setBusy(true);setError(null);try{if(mode==='register')await auth.register(email,password);onLogin(await auth.login(email,password))}catch(e){setError(e)}finally{setBusy(false)}}return <div className="form-width stack"><div className="welcome-gallery"><MasonryGallery/></div><h1>{mode==='login'?'在暖光里，遇见一个会回应你的人':'从这里开始你们的故事'}</h1><p className="muted">用邮箱和密码，保存你创造的角色与关系。</p>{error&&<Alert message={error.message} hint={error.recoveryHint} action="重试" onAction={submit}/>}<form className="stack" onSubmit={e=>{e.preventDefault();submit()}}><Field id="email" label="邮箱" type="email" autoComplete="email" required value={email} onChange={(e:any)=>setEmail(e.target.value)}/><Field id="password" label="密码" password autoComplete={mode==='login'?'current-password':'new-password'} required minLength={8} hint="至少 8 位" value={password} onChange={(e:any)=>setPassword(e.target.value)}/><Button type="submit" loading={busy}>{mode==='login'?'登录':'注册并登录'}</Button></form><Button variant="ghost" onClick={()=>{setMode(mode==='login'?'register':'login');setError(null)}}>{mode==='login'?'还没有账号？注册':'已有账号？登录'}</Button></div>}
+
+function AuthScreen({onLogin}:{onLogin:(u:User)=>void}){const[mode,setMode]=useState<'login'|'register'>('login'),[email,setEmail]=useState(''),[password,setPassword]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState<any>(null);async function submit(){setBusy(true);setError(null);try{if(mode==='register')await auth.register(email,password);await onLogin(await auth.login(email,password))}catch(e){setError(e)}finally{setBusy(false)}}return <div className="form-width stack"><h1>{mode==='login'?'登录':'注册账号'}</h1><p className="muted">登录后可收藏角色、建立关系或管理自己的创作。</p>{error&&<Alert message={error.message} hint={error.recoveryHint} action="重试" onAction={submit}/>}<form className="stack" onSubmit={e=>{e.preventDefault();submit()}}><Field id="email" label="邮箱" type="email" autoComplete="email" required value={email} onChange={(e:any)=>setEmail(e.target.value)}/><Field id="password" label="密码" password autoComplete={mode==='login'?'current-password':'new-password'} required minLength={8} hint="至少 8 位" value={password} onChange={(e:any)=>setPassword(e.target.value)}/><Button type="submit" loading={busy}>{mode==='login'?'登录':'注册并登录'}</Button></form><Button variant="ghost" onClick={()=>{setMode(mode==='login'?'register':'login');setError(null)}}>{mode==='login'?'还没有账号？注册':'已有账号？登录'}</Button></div>}
