@@ -1,6 +1,6 @@
 import { id, now, AppError, requireString } from "@guanwo/shared";
 import { validateTemplate } from "@guanwo/domain";
-import type { CharacterTemplate, PublicCharacterCard, PublicCharacterPage, PublicCharacterDetail } from "@guanwo/domain";
+import type { CharacterTemplate, PublicCharacterCard, PublicCharacterPage, PublicCharacterDetail, FavoriteCharacterPage } from "@guanwo/domain";
 import { companionTemplate } from "@guanwo/rules";
 import type { DB } from "../../db.js";
 import { one, all, run } from "../../db.js";
@@ -146,18 +146,20 @@ export class CharacterService {
        ORDER BY updated_at DESC,id DESC LIMIT 25 OFFSET ?`,
       query, pattern, pattern, pattern, pattern, offset,
     );
-    const items: PublicCharacterCard[] = rows.slice(0, 24).map((row) => {
-      const character = JSON.parse(row.payload) as CharacterTemplate;
-      return {
-        id: character.id,
-        name: character.name,
-        description: character.description,
-        worldName: character.world.name,
-        scenarioName: character.scenario.name,
-        sampleLine: character.persona?.sampleLine,
-      };
-    });
+    const items: PublicCharacterCard[] = rows.slice(0, 24).map((row) =>
+      this.publicCard(JSON.parse(row.payload) as CharacterTemplate),
+    );
     return { items, nextOffset: rows.length > 24 ? offset + 24 : null };
+  }
+  private publicCard(character: CharacterTemplate): PublicCharacterCard {
+    return {
+      id: character.id,
+      name: character.name,
+      description: character.description,
+      worldName: character.world.name,
+      scenarioName: character.scenario.name,
+      sampleLine: character.persona?.sampleLine,
+    };
   }
   publicDetail(charId: string): PublicCharacterDetail {
     const row = one<{payload:string}>(this.db, "SELECT payload FROM characters WHERE id=? AND status='published'", charId);
@@ -173,9 +175,41 @@ export class CharacterService {
   favorites(userId: string): string[] {
     return all<{ character_id: string }>(
       this.db,
-      "SELECT f.character_id FROM character_favorites f JOIN characters c ON c.id=f.character_id WHERE f.user_id=? AND c.status='published' ORDER BY f.created_at DESC",
+      "SELECT f.character_id FROM character_favorites f JOIN characters c ON c.id=f.character_id WHERE f.user_id=? AND c.status='published' ORDER BY f.created_at DESC, f.character_id DESC",
       userId,
     ).map((row) => row.character_id);
+  }
+  favoritePage(userId: string, limit: number, offset: number): FavoriteCharacterPage {
+    const rows = all<{ payload: string; created_at: string }>(
+      this.db,
+      `SELECT c.payload, f.created_at FROM character_favorites f
+       JOIN characters c ON c.id = f.character_id
+       WHERE f.user_id = ? AND c.status = 'published'
+       ORDER BY f.created_at DESC, f.character_id DESC LIMIT ? OFFSET ?`,
+      userId, limit + 1, offset,
+    );
+    const items = rows.slice(0, limit).map((row) => ({
+      ...this.publicCard(JSON.parse(row.payload) as CharacterTemplate),
+      favoritedAt: row.created_at,
+    }));
+    const unavailableCount = one<{ count: number }>(
+      this.db,
+      `SELECT COUNT(*) AS count FROM character_favorites f
+       LEFT JOIN characters c ON c.id = f.character_id
+       WHERE f.user_id = ? AND (c.id IS NULL OR c.status != 'published')`,
+      userId,
+    )!.count;
+    return { items, nextOffset: rows.length > limit ? offset + items.length : null, unavailableCount };
+  }
+  removeUnavailableFavorites(userId: string): { removedCount: number } {
+    const result = run(
+      this.db,
+      `DELETE FROM character_favorites WHERE user_id = ? AND NOT EXISTS (
+         SELECT 1 FROM characters c WHERE c.id = character_favorites.character_id AND c.status = 'published'
+       )`,
+      userId,
+    );
+    return { removedCount: Number(result.changes) };
   }
   favorite(userId: string, characterId: string) {
     const character = one<{ id: string }>(this.db, "SELECT id FROM characters WHERE id=? AND status='published'", characterId);

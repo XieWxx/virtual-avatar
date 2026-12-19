@@ -59,6 +59,12 @@ export type PublicCharacterCard = {
   sampleLine?: string;
 };
 export type PublicCharacterPage = { items: PublicCharacterCard[]; nextOffset: number | null };
+export type FavoriteCharacterCard = PublicCharacterCard & { favoritedAt: string };
+export type FavoriteCharacterPage = {
+  items: FavoriteCharacterCard[];
+  nextOffset: number | null;
+  unavailableCount: number;
+};
 export type PublicCharacterDetail = {
   id: string; name: string; description: string; opening?: string;
   world: {name: string; description: string};

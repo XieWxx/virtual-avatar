@@ -96,8 +96,24 @@ export function createApp(path = ":memory:") {
   app.get("/api/v1/characters/preset", () => characters.preset());
   app.get("/api/v1/discover/characters", (req: any) => characters.publicList(req.query?.q, req.query?.offset));
   app.get("/api/v1/discover/characters/:id", (req: any) => characters.publicDetail(req.params.id));
-  app.get("/api/v1/me/favorites/characters", (req: any) => characters.favorites(user(req).id));
+  app.get("/api/v1/me/favorites/characters", (req: any) => {
+    const sessionUser = user(req);
+    const query = req.query ?? {};
+    const keys = Object.keys(query);
+    if (keys.length === 0) return characters.favorites(sessionUser.id);
+    const invalid = () => new AppError("VALIDATION", "收藏分页参数无效", 400, "请提供有效的 limit 和 offset");
+    if (keys.some((key) => key !== "limit" && key !== "offset") || keys.length !== 2)
+      throw invalid();
+    const parse = (value: unknown, min: number, max: number) => {
+      if (typeof value !== "string" || !/^[0-9]+$/.test(value)) throw invalid();
+      const number = Number(value);
+      if (!Number.isSafeInteger(number) || number < min || number > max) throw invalid();
+      return number;
+    };
+    return characters.favoritePage(sessionUser.id, parse(query.limit, 1, 50), parse(query.offset, 0, 100000));
+  });
   app.put("/api/v1/me/favorites/characters/:id", (req: any) => characters.favorite(user(req).id, req.params.id));
+  app.delete("/api/v1/me/favorites/characters/unavailable", (req: any) => characters.removeUnavailableFavorites(user(req).id));
   app.delete("/api/v1/me/favorites/characters/:id", (req: any) => characters.unfavorite(user(req).id, req.params.id));
   app.get("/api/v1/characters", (req: any) => characters.list(user(req).id));
   app.post("/api/v1/characters", (req: any) =>

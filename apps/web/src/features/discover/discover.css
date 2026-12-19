@@ -2,7 +2,7 @@
 .discover-page *{box-sizing:border-box}
 .discover-page button,.discover-page input{font-family:inherit}
 .discover-page button:focus-visible,.discover-page input:focus-visible{outline:3px solid #69afff;outline-offset:3px}
-.discover-shell{width:min(100%,1120px);margin:auto;padding:0 18px calc(70px + env(safe-area-inset-bottom))}
+.discover-shell{width:min(100%,1120px);margin:auto;padding:0 18px calc(130px + env(safe-area-inset-bottom, 0px))}
 .discover-topbar{min-height:72px;display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid #ffffff1c}
 .discover-brand{font-size:23px;font-weight:700;white-space:nowrap;letter-spacing:.04em}
 .discover-top-actions{display:flex;align-items:center;gap:4px;flex-wrap:wrap;justify-content:flex-end}
@@ -61,3 +61,5 @@
 @media(min-width:640px){.discover-shell{padding-left:26px;padding-right:26px}.discover-hero{min-height:250px;padding-top:55px}.discover-masonry{columns:2}.discover-card:nth-child(3n) .discover-card-art{height:190px}.discover-skeletons{grid-template-columns:repeat(2,1fr)}}
 @media(min-width:1024px){.discover-shell{padding-left:32px;padding-right:32px}.discover-hero{min-height:270px}.discover-masonry{columns:3}.discover-card:nth-child(4n) .discover-card-art{height:210px}}
 @media(prefers-reduced-motion:reduce){.discover-skeletons>div{animation:none}}
+
+.discover-view{background:#3d9dff;border-color:#3d9dff;color:#0b0f14}.discover-view:hover{background:#4eabff}
