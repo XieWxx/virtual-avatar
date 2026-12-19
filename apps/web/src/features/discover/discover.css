@@ -1,0 +1,65 @@
+.discover-page{min-height:100vh;background:#0b0f14;color:#f7f3ec;font-family:Georgia,"Songti SC","Noto Serif CJK SC",serif}
+.discover-page *{box-sizing:border-box}
+.discover-page button,.discover-page input{font-family:inherit}
+.discover-page button:focus-visible,.discover-page input:focus-visible{outline:3px solid #69afff;outline-offset:3px}
+.discover-shell{width:min(100%,1120px);margin:auto;padding:0 18px calc(130px + env(safe-area-inset-bottom, 0px))}
+.discover-topbar{min-height:72px;display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid #ffffff1c}
+.discover-brand{font-size:23px;font-weight:700;white-space:nowrap;letter-spacing:.04em}
+.discover-top-actions{display:flex;align-items:center;gap:4px;flex-wrap:wrap;justify-content:flex-end}
+.discover-text-button{min-height:44px;padding:8px 10px;background:transparent;border:0;color:#e2e6eb;font-size:14px}
+.discover-text-button:hover{color:#77b6ff}
+.discover-hero{position:relative;min-height:218px;overflow:hidden;padding:42px 8px 28px;isolation:isolate}
+.discover-hero:before{content:"";position:absolute;inset:0;z-index:-2;background:radial-gradient(ellipse at 83% 30%,#b3662f4d,transparent 32%),linear-gradient(90deg,#0b0f14 20%,#151921 74%,#1c1b1b);}
+.discover-hero:after{content:"";position:absolute;inset:0;z-index:-1;opacity:.22;background:repeating-linear-gradient(0deg,transparent 0 21px,#b9784f45 22px 23px,transparent 24px 45px),repeating-linear-gradient(90deg,transparent 0 75px,#bc80503d 76px 77px,transparent 78px 151px);mask-image:linear-gradient(90deg,transparent 25%,#000)}
+.discover-lamp{position:absolute;right:12%;top:22px;width:76px;height:100px;border-radius:55% 55% 20% 20%;background:radial-gradient(circle at 50% 65%,#ffcd82,#d77a3c 48%,#2b221f 70%);box-shadow:0 0 42px 23px #ffaf5142;opacity:.72;z-index:-1}
+.discover-eyebrow{font:600 12px/1.4 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;letter-spacing:.16em;color:#d8b78c;margin:0 0 13px}
+.discover-hero h1{font-size:clamp(31px,7vw,48px);font-weight:600;letter-spacing:.035em;line-height:1.18;margin:0 0 14px;color:#fff9f0}
+.discover-intro{font-size:15px;color:#d2d1cd;margin:0;max-width:35em}
+.discover-search{margin-top:-4px;position:relative;z-index:1}
+.discover-search>label{display:block;font:600 13px/1.4 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:#d2d9e1;margin:0 0 8px}
+.discover-search-row{display:flex;align-items:center;gap:8px;border:1px solid #657381;background:#141a22ed;border-radius:11px;min-height:52px;padding:4px 5px 4px 15px}
+.discover-search-row>span{font-size:28px;color:#aeb9c5;line-height:1}
+.discover-search-row input{flex:1;min-width:0;min-height:44px;border:0;background:transparent;color:#fff;font:15px/1.4 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;outline:none}
+.discover-search-row input::placeholder{color:#a2acb7}
+.discover-search-row button,.discover-more,.discover-view{min-height:44px;border:1px solid #408fff;border-radius:9px;background:#135cc3;color:#fff;padding:9px 16px;font:600 14px/1.2 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;cursor:pointer}
+.discover-search-row button:hover,.discover-more:hover,.discover-view:hover{background:#1c73e7}
+.discover-types{display:flex;gap:8px;overflow-x:auto;padding:19px 0 8px;scrollbar-width:thin}
+.discover-type{display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;min-height:44px;border:1px solid #485460;border-radius:999px;padding:9px 17px;background:#141a22;color:#ced6dd;font:600 14px/1 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
+.discover-type.active{background:#135cc3;border-color:#3d9dff;color:#fff}
+.discover-type.pending{color:#9ca5ae;border-color:#39434e}
+.discover-filter-note{display:flex;align-items:center;gap:10px;flex-wrap:wrap;border-bottom:1px solid #ffffff1c;padding:10px 0 19px;color:#aab4bf;font:13px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
+.discover-filter-note strong{color:#e4e8eb;font-weight:600}
+.discover-list-heading{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin:26px 0 16px}
+.discover-list-heading h2{font-size:24px;font-weight:600;margin:0}
+.discover-list-heading span{color:#aab4bf;font:13px/1.4 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
+.discover-masonry{columns:1;column-gap:14px}
+.discover-card{display:inline-block;width:100%;break-inside:avoid;overflow:hidden;background:#141a22;border:1px solid #ffffff26;border-radius:13px;margin-bottom:14px;vertical-align:top}
+.discover-card-art{height:132px;position:relative;overflow:hidden;background:radial-gradient(circle at 73% 42%,#d9985d80,transparent 25%),linear-gradient(130deg,#242c35,#4f3c33 58%,#171e27)}
+.discover-card-art:after{content:"";position:absolute;inset:0;background:repeating-linear-gradient(0deg,transparent 0 20px,#e2a77519 21px 22px,transparent 23px 43px),linear-gradient(0deg,#141a22,transparent 45%)}
+.discover-card-art.art-1{background:radial-gradient(circle at 18% 32%,#ebb17c6b,transparent 29%),linear-gradient(115deg,#1a2835,#273c4b 63%,#1a1c23)}
+.discover-card-art.art-2{background:radial-gradient(circle at 72% 65%,#e2ad6d7d,transparent 26%),linear-gradient(120deg,#262933,#473c37 65%,#151b24)}
+.discover-card-art.art-3{background:radial-gradient(circle at 42% 24%,#cf986472,transparent 28%),linear-gradient(100deg,#172a3a,#3a3430 70%,#161b20)}
+.discover-art-orb{position:absolute;right:18%;top:18px;width:45px;height:57px;background:#ffc9787d;border-radius:40% 40% 14% 14%;box-shadow:0 0 42px 16px #ffb76545}
+.discover-card-body{padding:16px}
+.discover-card-context{font:12px/1.4 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:#d3ae82;margin:0 0 10px;overflow-wrap:anywhere}
+.discover-card h3{font-size:23px;line-height:1.3;margin:0 0 9px;font-weight:600}
+.discover-card-description{margin:0;color:#d2d9df;font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.discover-card-line{border-left:2px solid #aa784e;padding-left:9px;color:#e7d3bf;font-size:14px;line-height:1.5;margin:12px 0 0;overflow-wrap:anywhere}
+.discover-creator{border-top:1px solid #ffffff20;padding-top:12px;margin:15px 0 12px;color:#acb6c0;font:12px/1.4 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
+.discover-card-actions{display:flex;gap:8px;align-items:stretch}
+.discover-view{flex:1}
+.discover-favorite{width:48px;min-width:48px;min-height:44px;background:transparent;border:1px solid #82909e;border-radius:9px;color:#f6e5d6;font-size:26px;cursor:pointer}
+.discover-favorite[aria-pressed=true]{color:#ffb995;border-color:#ffb995}
+.discover-favorite:disabled,.discover-more:disabled{opacity:.6;cursor:wait}
+.discover-more{display:block;margin:12px auto 0;min-width:180px}
+.discover-message{border:1px solid #6b7680;border-radius:12px;background:#141a22;padding:20px;margin:14px 0;color:#e4e9ee;font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
+.discover-message strong{display:block;font-size:17px;margin-bottom:6px}
+.discover-message p{margin:0 0 12px;color:#c0cbd5}
+.discover-message button{min-height:44px;padding:7px 15px;background:transparent;color:#85bcff;border:1px solid #6c9fd9;border-radius:8px;cursor:pointer}
+.discover-skeletons{display:grid;gap:14px}.discover-skeletons>div{height:260px;border:1px solid #ffffff20;border-radius:13px;background:linear-gradient(100deg,#141a22 20%,#202b36 50%,#141a22 80%);background-size:200% 100%;animation:discover-shimmer 1.7s infinite}.discover-skeletons>div:nth-child(2){height:220px}.discover-skeletons>div:nth-child(3){height:280px}
+@keyframes discover-shimmer{to{background-position-x:-200%}}
+@media(min-width:640px){.discover-shell{padding-left:26px;padding-right:26px}.discover-hero{min-height:250px;padding-top:55px}.discover-masonry{columns:2}.discover-card:nth-child(3n) .discover-card-art{height:190px}.discover-skeletons{grid-template-columns:repeat(2,1fr)}}
+@media(min-width:1024px){.discover-shell{padding-left:32px;padding-right:32px}.discover-hero{min-height:270px}.discover-masonry{columns:3}.discover-card:nth-child(4n) .discover-card-art{height:210px}}
+@media(prefers-reduced-motion:reduce){.discover-skeletons>div{animation:none}}
+
+.discover-view{background:#3d9dff;border-color:#3d9dff;color:#0b0f14}.discover-view:hover{background:#4eabff}

@@ -12,6 +12,9 @@ CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,user_id TEXT NOT NULL RE
 CREATE TABLE IF NOT EXISTS mcp_tokens(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),label TEXT NOT NULL,prefix TEXT NOT NULL,token_hash TEXT NOT NULL UNIQUE,created_at TEXT NOT NULL,revoked_at TEXT);
 CREATE TABLE IF NOT EXISTS characters(id TEXT PRIMARY KEY,owner_id TEXT NOT NULL REFERENCES users(id),status TEXT NOT NULL,version INTEGER NOT NULL,payload TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_characters_owner ON characters(owner_id,status);
+CREATE INDEX IF NOT EXISTS idx_characters_public ON characters(status,updated_at DESC);
+CREATE TABLE IF NOT EXISTS character_favorites(user_id TEXT NOT NULL REFERENCES users(id),character_id TEXT NOT NULL REFERENCES characters(id),created_at TEXT NOT NULL,PRIMARY KEY(user_id,character_id));
+CREATE INDEX IF NOT EXISTS idx_favorites_user_created ON character_favorites(user_id, created_at DESC, character_id DESC);
 CREATE TABLE IF NOT EXISTS instances(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),character_id TEXT NOT NULL REFERENCES characters(id),state TEXT NOT NULL,boundaries TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,UNIQUE(user_id,character_id));
 CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY,instance_id TEXT NOT NULL REFERENCES instances(id),user_id TEXT NOT NULL REFERENCES users(id),event TEXT NOT NULL,source TEXT NOT NULL,idempotency_key TEXT NOT NULL,event_version INTEGER NOT NULL,rule_version INTEGER NOT NULL,result TEXT NOT NULL,created_at TEXT NOT NULL,UNIQUE(user_id,instance_id,idempotency_key));
 CREATE INDEX IF NOT EXISTS idx_events_instance ON events(instance_id,created_at);

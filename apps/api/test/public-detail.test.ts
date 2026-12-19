@@ -1,0 +1,23 @@
+import {afterAll,beforeAll,expect,it} from 'vitest';
+import {createApp} from '../src/app.js';
+const {app}=createApp();
+beforeAll(()=>app.ready());afterAll(()=>app.close());
+it('公开详情仅返回白名单字段且草稿不可访问、阅读不建立实例',async()=>{
+  const send=async(method:string,url:string,payload?:unknown,token?:string)=>app.inject({method,url,payload,headers:token?{authorization:`Bearer ${token}`}:{}});
+  await send('POST','/api/v1/auth/register',{email:'detail@test.com',password:'password123'});
+  const token=(await send('POST','/api/v1/auth/login',{email:'detail@test.com',password:'password123'})).json().token;
+  const draft=(await send('POST','/api/v1/characters',{name:'公开测试角色',description:'公开简介',world:{name:'世界',description:'世界文字'},scenario:{name:'故事',summary:'故事文字'}},token)).json();
+  const url=`/api/v1/discover/characters/${draft.id}`;
+  expect((await send('GET',url)).statusCode).toBe(404);
+  expect((await send('GET','/api/v1/discover/characters/missing')).statusCode).toBe(404);
+  await send('POST',`/api/v1/characters/${draft.id}/publish`,undefined,token);
+  const response=await send('GET',url);
+  expect(response.statusCode).toBe(200);
+  const data=response.json();
+  expect(Object.keys(data).sort()).toEqual(['description','id','name','opening','story','world']);
+  expect(JSON.stringify(data)).not.toMatch(/ownerId|persona|rules|attributes|achievements|email|token|userId|identity|personality/);
+  expect(data.world).toEqual({name:'世界',description:'世界文字'});
+  expect(data.story).toEqual({name:'故事',summary:'故事文字'});
+  const rows=await send('GET','/api/v1/discover/characters');
+  expect(JSON.stringify(rows.json())).not.toContain(draft.ownerId);
+});
