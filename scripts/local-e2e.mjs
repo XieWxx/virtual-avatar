@@ -40,10 +40,15 @@ async function mcp(base, token, method, name, args) {
   return call(base, 'POST', '/mcp', body, token);
 }
 function ok(r, status = 200) { assert.equal(r.status, status, JSON.stringify(r.data)); return r.data; }
+function childAlive(child) {
+  if (child.exitCode !== null || child.signalCode !== null) return false;
+  try { process.kill(child.pid, 0); return true; }
+  catch (error) { if (error.code === 'ESRCH') return false; if (error.code === 'EPERM') return true; throw error; }
+}
 function groupAlive(child) {
   if (!child.pid) return false;
   try { process.kill(-child.pid, 0); return true; }
-  catch (error) { if (error.code === 'ESRCH') return false; throw error; }
+  catch (error) { if (error.code === 'ESRCH') return false; if (error.code === 'EPERM') return childAlive(child); throw error; }
 }
 async function waitForGroups(timeoutMs) {
   const deadline = Date.now() + timeoutMs;
@@ -53,11 +58,23 @@ async function waitForGroups(timeoutMs) {
   }
   return true;
 }
+function signalChild(child, signal) {
+  try { process.kill(child.pid, signal); }
+  catch (error) {
+    if (error.code === 'ESRCH') return;
+    if (error.code === 'EPERM' && childAlive(child)) throw new Error(`无法终止服务进程 ${child.pid}：权限不足`, { cause: error });
+    if (error.code !== 'EPERM') throw error;
+  }
+}
 function signalGroups(signal) {
   for (const child of children) {
     if (!groupAlive(child)) continue;
     try { process.kill(-child.pid, signal); }
-    catch (error) { if (error.code !== 'ESRCH') throw error; }
+    catch (error) {
+      if (error.code === 'ESRCH') continue;
+      if (error.code === 'EPERM') signalChild(child, signal);
+      else throw error;
+    }
   }
 }
 try {
